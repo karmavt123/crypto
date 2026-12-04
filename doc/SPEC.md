@@ -1,0 +1,367 @@
+# SPEC v1 — Crypto Strategy Backtester
+
+> Trạng thái: **DRAFT chờ Khoa duyệt** · Ngày: 2026-12-05 · Phạm vi: **chỉ backtest, không đặt lệnh nào (kể cả Testnet)** · Dữ liệu v1: **5 đồng, nến ngày**
+> Tài liệu tham khảo: `PAPERS.md` (10 paper đã đọc). Chỗ nào ghi "theo PAPERS.md" là đã chỉnh theo kết quả đọc.
+> Thư mục dự án: `D:\Projects\crypto` · Ngôn ngữ: Python (core engine tách module để sau này thay bằng C++ nếu cần)
+
+---
+
+## 1. Mục tiêu
+
+Dựng một công cụ để **kiểm chứng bằng dữ liệu lịch sử** xem một chiến lược giao dịch crypto có thật sự thắng được phí, trượt giá và chiến lược "mua rồi giữ" (buy & hold) hay không, **trước khi** bỏ bất kỳ đồng tiền thật nào hay viết bot đặt lệnh.
+
+Kết quả có thể là "chiến lược này không đủ tốt". Đó là một kết quả hợp lệ và đáng giá của v1.
+
+### Không phải mục tiêu của v1 (non-goals)
+- Không đặt lệnh, không kết nối tài khoản Binance, không cần API key (chỉ dùng dữ liệu công khai).
+- Không đảm bảo lợi nhuận. Spec này không hứa và không được hiểu là hứa điều đó.
+- Không short, không đòn bẩy, không futures.
+- Không dữ liệu tick/orderbook, không HFT.
+- Không giao diện web/dashboard. Đầu ra là file báo cáo và biểu đồ.
+
+---
+
+## 2. Các quyết định đã chốt
+
+| Hạng mục | Quyết định |
+|---|---|
+| Phạm vi v1 | Chỉ backtest |
+| Thị trường | 5 cặp spot trên Binance: `BTCUSDT`, `ETHUSDT`, `BNBUSDT`, `SOLUSDT`, `XRPUSDT` (danh sách là đề xuất, xem A7) |
+| Khung thời gian | v1: nến ngày (`1d`), mốc giờ UTC. Các bản sau: nến 1 giờ rồi 15 phút để tiến gần giao dịch thực tế (mục 16) |
+| Ngôn ngữ | Python trước; engine tách module để có thể thay bằng C++ sau |
+| Họ chiến lược | Chưa chọn; v1 hỗ trợ cắm nhiều chiến lược và so sánh (mục 6) |
+
+### Giả định mặc định do spec đề xuất (Khoa xác nhận hoặc đổi)
+| # | Giả định | Lý do |
+|---|---|---|
+| A1 | Chỉ **long hoặc đứng ngoài** (không short) | Khớp với giao dịch spot, đơn giản, đúng với tài khoản nhỏ |
+| A2 | Phí mỗi chiều = **0.10%** | Mức phí spot phổ biến của Binance; chỉnh trong config (xác minh lại biểu phí hiện tại của tài khoản) |
+| A3 | Trượt giá mỗi chiều = **0.05%** | Ước lượng thận trọng cho các đồng thanh khoản cao (BTC, ETH có thể thấp hơn, đồng nhỏ hơn có thể cao hơn); đây là **giả định**, không phải số đo |
+| A4 | Tín hiệu tính trên giá đóng cửa ngày $t$, **khớp lệnh ở giá mở cửa ngày $t+1$** | Tránh look-ahead bias |
+| A5 | Vốn ban đầu = **1,000 USDT mỗi đồng** trong backtest, kết quả báo cáo theo % | Kết quả theo % không phụ thuộc vốn; vốn thật nhỏ (~200k VND) chỉ ảnh hưởng ngưỡng lệnh tối thiểu, ghi chú ở mục 12 |
+| A6 | Lãi suất phi rủi ro = 0 khi tính Sharpe | Đơn giản hóa |
+| A7 | 5 đồng gồm BTC, ETH, BNB, SOL, XRP | Đều là đồng vốn hóa lớn, thanh khoản cao, có cặp USDT trên Binance. Xem rủi ro thiên lệch người sống sót ở mục 15 |
+| A8 | Mỗi đồng chạy **độc lập**, tài khoản riêng, **một bộ tham số chung** cho cả 5 đồng | Tham số riêng cho từng đồng dễ overfit hơn nhiều |
+| A9 | Ngoài kết quả từng đồng, báo thêm **danh mục tổng hợp** = tổng equity của 5 tài khoản độc lập, không tái cân bằng | Cho cái nhìn tổng thể mà không phát sinh thêm lệnh |
+
+---
+
+## 3. Nguyên tắc thiết kế (bắt buộc)
+
+1. **Không look-ahead:** tại thời điểm ra quyết định ở ngày $t$, chiến lược chỉ được thấy dữ liệu đến hết ngày $t$.
+2. **Mọi kết quả đều sau phí và trượt giá.** Không có chế độ "bỏ phí" trong báo cáo chính.
+3. **Chia dữ liệu theo thời gian, không xáo trộn.** Tập kiểm tra cuối (test) chỉ chạy **một lần** khi đã chốt tham số.
+4. **Luôn có baseline:** buy & hold và (tùy chọn) vào lệnh ngẫu nhiên, để biết "thắng" so với cái gì.
+5. **Báo cáo cả số lần thử.** Thử càng nhiều tham số thì càng dễ gặp kết quả đẹp do may; phải ghi lại số cấu hình đã thử.
+6. **Tái lập được:** cùng dữ liệu + cùng config + cùng phiên bản mã nguồn thì ra cùng kết quả.
+7. **Không tin kết quả đẹp bất thường.** Kết quả quá tốt coi là nghi lỗi (look-ahead, bug tính phí) cho đến khi chứng minh được ngược lại.
+
+---
+
+## 4. Kiến trúc
+
+```
+data  ->  signals (strategy)  ->  engine (portfolio sim)  ->  metrics  ->  report
+```
+
+| Module | Trách nhiệm | Không được làm |
+|---|---|---|
+| `data` | Tải, kiểm tra, cache nến | Không chứa logic chiến lược |
+| `strategies` | Nhận dữ liệu quá khứ, trả về mục tiêu vị thế (0 hoặc 1) cho ngày kế tiếp | Không tự tính phí, không nhìn dữ liệu tương lai |
+| `engine` | Mô phỏng khớp lệnh, phí, trượt giá, vốn, vị thế | Không biết chiến lược cụ thể |
+| `metrics` | Tính chỉ số từ chuỗi equity và danh sách lệnh | Không đọc dữ liệu thô |
+| `report` | Sinh `report.md`, biểu đồ, CSV | Không tính lại số liệu |
+
+Với nhiều đồng, pipeline chạy **riêng cho từng đồng** (mỗi đồng một tài khoản độc lập), rồi một bước tổng hợp cộng equity thành danh mục (A9). `engine` không biết có bao nhiêu đồng.
+
+Ranh giới `engine` nhận vào hai mảng giá và một mảng tín hiệu, trả ra chuỗi equity và danh sách lệnh. Chọn ranh giới này để sau này có thể viết lại `engine` bằng C++ mà không đụng phần còn lại.
+
+---
+
+## 5. Dữ liệu
+
+### 5.1 Nguồn
+- Nến `1d` của 5 cặp ở mục 2 từ **dữ liệu công khai của Binance** (kho dữ liệu lịch sử `data.binance.vision` hoặc endpoint REST klines). Khi triển khai, **xác minh endpoint, giới hạn số nến mỗi request và định dạng cột theo tài liệu chính thức của Binance**; spec không cố định chi tiết này.
+- Không cần API key.
+
+### 5.2 Schema chuẩn hóa (sau khi tải)
+| Cột | Kiểu | Ghi chú |
+|---|---|---|
+| `open_time` | datetime64 UTC | Mốc 00:00 UTC, dùng làm index |
+| `open`, `high`, `low`, `close` | float | USDT |
+| `volume` | float | Số đồng cơ sở (base asset) |
+| `quote_volume` | float | USDT |
+| `trades` | int | Số giao dịch |
+
+### 5.3 Kiểm tra chất lượng (bắt buộc, dừng chương trình nếu lỗi)
+- Index tăng dần, không trùng.
+- Không thiếu ngày liên tiếp (báo cáo mọi khoảng trống).
+- `low <= open, close <= high`; giá và volume dương.
+- Nến cuối cùng phải là **nến đã đóng**, loại bỏ nến của ngày đang diễn ra.
+- Ghi lại hash của file dữ liệu và khoảng ngày vào manifest của mỗi lần chạy.
+- Mỗi đồng có **ngày bắt đầu dữ liệu khác nhau** (đồng niêm yết muộn có lịch sử ngắn hơn). Ghi ngày bắt đầu từng đồng vào manifest; không điền bù hay nội suy phần thiếu.
+
+### 5.4 Lưu trữ
+`data/raw/` (bản tải về, không sửa tay) và `data/processed/` (đã kiểm tra, định dạng Parquet hoặc CSV). Thư mục `data/` không đưa vào git.
+
+---
+
+## 6. Chiến lược
+
+### 6.1 Giao diện chung
+Mỗi chiến lược, **chạy riêng trên từng đồng**, nhận chuỗi nến của đồng đó đến hết ngày $t$ và trả về vị thế mục tiêu cho ngày $t+1$: `1` (giữ đồng đó) hoặc `0` (giữ USDT). Vì dùng nến ngày nên mỗi đồng mỗi ngày có tối đa một thay đổi vị thế. Tham số khai báo trong config và dùng chung cho cả 5 đồng (A8).
+
+### 6.2 Các họ chiến lược để so sánh trong v1
+| ID | Chiến lược | Ý tưởng | Tham số chính | Rủi ro điển hình |
+|---|---|---|---|---|
+| `bh` | Buy & Hold | Baseline, mua ngày đầu, giữ đến hết | Không | Là thước đo, không phải ứng viên |
+| `sma_cross` | Cắt nhau của hai SMA | Long khi SMA nhanh > SMA chậm | `fast`, `slow` | Nhiều tín hiệu giả khi thị trường đi ngang |
+| `donchian` | Breakout kênh Donchian | Vào khi phá đỉnh $N$ ngày, thoát khi thủng đáy $M$ ngày | `n_entry`, `n_exit` | Vào trễ, giá quay đầu |
+| `rsi_mr` | RSI hồi quy | Mua khi RSI quá bán, thoát khi hồi | `period`, `buy_th`, `sell_th` | Bắt dao rơi khi xu hướng giảm mạnh |
+| `random` | Vào/thoát ngẫu nhiên | Baseline ngẫu nhiên có cùng số lệnh và tỷ lệ thời gian giữ vị thế | `seed`, `n_runs` | Chỉ để so sánh |
+
+**Kỳ vọng từ tài liệu (theo PAPERS.md):** trong các luật kỹ thuật trên BTC, nhóm trung bình động và breakout có kết quả trung bình, RSI yếu nhất. Lợi thế chủ yếu nằm ở điều chỉnh rủi ro (rủi ro nhỏ hơn), không phải lợi nhuận tuyệt đối cao hơn buy & hold. Vì vậy hãy kỳ vọng nhiều cấu hình sẽ không qua, và coi đó là bình thường.
+
+**Ngoài v1:** mô hình ML dự đoán lên/xuống (xem Roadmap). Lý do hoãn: dễ overfit và look-ahead hơn nhiều, nên chỉ đáng làm khi khung backtest đã đáng tin.
+
+### 6.3 Giới hạn tham số
+Mỗi chiến lược chỉ được quét lưới tham số **nhỏ** (ví dụ 5 đến 10 giá trị mỗi tham số). Tổng số cấu hình đã thử được ghi vào báo cáo.
+
+---
+
+## 7. Mô hình khớp lệnh
+
+- **Thời điểm:** tín hiệu từ giá đóng cửa ngày $t$ thực thi ở **giá mở cửa ngày $t+1$**.
+- **Chi phí khi mua:** $P_{\text{fill}} = P_{\text{open}} \cdot (1 + s)$, phí $f$ trừ vào lượng nhận được.
+- **Chi phí khi bán:** $P_{\text{fill}} = P_{\text{open}} \cdot (1 - s)$, phí $f$ trừ vào tiền nhận được.
+- $s$ = trượt giá mỗi chiều, $f$ = phí mỗi chiều (mặc định ở mục 2).
+- **Quy mô vị thế:** mỗi đồng có tài khoản riêng. Khi tín hiệu là `1` thì đưa **toàn bộ vốn của tài khoản đó** vào đồng tương ứng; khi `0` thì bán hết về USDT. Không đòn bẩy, không giữ phần lẻ.
+- **Không tính** funding, lãi vay, thuế, chênh lệch tỷ giá VND.
+- Equity hằng ngày được mark-to-market theo giá đóng cửa.
+
+---
+
+## 8. Quy trình kiểm chứng
+
+### 8.1 Chia dữ liệu theo thời gian
+| Tập | Khoảng (mặc định, chỉnh trong config) | Dùng để |
+|---|---|---|
+| Train | đầu dữ liệu đến 2021-12-31 | Chọn tham số |
+| Validation | 2022-01-01 đến 2023-12-31 | Kiểm tra tham số đã chọn có sống sót qua giai đoạn khác |
+| Test | 2024-01-01 đến hết dữ liệu | **Chạy một lần duy nhất** sau khi khóa tham số |
+
+Ba tập này cố tình rơi vào các chế độ thị trường khác nhau (tăng mạnh, giảm sâu, phục hồi) để lộ chiến lược chỉ hợp một giai đoạn.
+
+Các đồng có ngày bắt đầu khác nhau nên tập Train dài ngắn khác nhau (ví dụ đồng niêm yết muộn có ít năm hơn BTC). Tập Validation và Test dùng **chung mốc ngày cho mọi đồng**.
+
+### 8.2 Kiểm tra độ bền
+- **Độ nhạy tham số:** dịch tham số tốt nhất ±20%; kết quả phải suy giảm êm, không sụp đổ (tìm "cao nguyên", tránh "đỉnh nhọn").
+- **Độ nhạy chi phí (theo PAPERS.md):** chạy lại với phí và trượt giá ở mức 0, 1×, 2× và 3× mặc định, và tính **chi phí hòa vốn** (mức chi phí mỗi chiều làm lợi nhuận ròng về 0). Tài liệu cho thấy lợi thế của luật kỹ thuật trên BTC mất đi khi chi phí tăng vài lần, và việc bỏ qua chi phí có thể làm CAGR phình gần gấp đôi.
+- **So với ngẫu nhiên:** chiến lược phải nằm ở phần cao của phân phối kết quả của `random` cùng số lệnh.
+- **Nhất quán giữa các đồng:** chiến lược tốt thật nên tốt ở nhiều đồng với **cùng** tham số, không chỉ một đồng. Lưu ý các đồng crypto thường đi cùng chiều nhau, nên 5 đồng **không** tương đương 5 phép thử độc lập.
+- **Khoảng tin cậy:** bootstrap lợi suất theo ngày hoặc theo lệnh để có khoảng ước lượng cho Sharpe và tổng lợi nhuận.
+- **Lưu ý cỡ mẫu:** dữ liệu ngày trong khoảng chín năm chỉ có chừng ba nghìn nến và thường chỉ vài chục lệnh. Báo cáo phải nêu rõ số lệnh; ít lệnh thì kết luận yếu.
+
+### 8.3 Hiệu chỉnh cho số lần thử và độ dài mẫu (theo PAPERS.md)
+
+Thử nhiều cấu hình rồi chọn cái tốt nhất sẽ cho kết quả đẹp ngay cả khi không có lợi thế thật, và mức "đẹp do may" tính được. Với dữ liệu ngày và $K$ cấu hình độc lập có Sharpe thật bằng 0, Sharpe năm hóa của cấu hình tốt nhất kỳ vọng xấp xỉ:
+
+$$\mathbb{E}\big[\max \widehat{SR}\big] \approx \sigma_{SR}\Big[(1-\gamma)\,\Phi^{-1}\!\big(1-\tfrac{1}{K}\big)+\gamma\,\Phi^{-1}\!\big(1-\tfrac{1}{Ke}\big)\Big], \qquad \sigma_{SR}\approx\sqrt{\tfrac{1}{\text{số năm}}}$$
+
+với $\gamma \approx 0.5772$ (hằng số Euler–Mascheroni). Bảng dưới do mình tính bằng code theo công thức này, giả định các cấu hình độc lập và lợi suất xấp xỉ phân phối chuẩn:
+
+| Số cấu hình đã thử $K$ | Dữ liệu 9 năm | Dữ liệu 3 năm (cỡ tập Test) |
+|---|---|---|
+| 4 | 0.35 | 0.61 |
+| 10 | 0.52 | 0.91 |
+| 36 | 0.72 | 1.24 |
+| 100 | 0.84 | 1.46 |
+| 360 | 0.98 | 1.71 |
+
+Cách đọc: thử 36 cấu hình trên 9 năm dữ liệu thì Sharpe năm hóa khoảng 0.7 xuất hiện chỉ do may. Một cấu hình đã khóa tham số chạy trên tập Test 3 năm cần Sharpe năm hóa khoảng $1.645 \times 0.58 \approx 0.95$ mới vượt ngưỡng ý nghĩa 5% (một phía) so với "không có lợi thế". Vì vậy tập Test ngắn thường **không đủ sức** phân biệt lợi thế vừa phải với may rủi.
+
+Lưu ý: các biến thể của cùng một chiến lược (ví dụ nhiều cặp SMA) tương quan mạnh nên số cấu hình độc lập thực tế nhỏ hơn $K$, bảng có thể ước lượng cao.
+
+Yêu cầu:
+- Ghi **tổng số cấu hình đã thử** (kể cả cái bỏ đi) vào `manifest.json`.
+- Báo **Deflated Sharpe Ratio** theo số cấu hình đó.
+- Báo **PBO** (xác suất overfitting, phương pháp CSCV) tính trên ma trận lợi suất của các cấu hình ở Train và Validation. PBO là chẩn đoán, **không** dùng làm mục tiêu tối ưu; ngưỡng thường dùng là 5%.
+
+---
+
+## 9. Chỉ số báo cáo
+
+Tính trên chuỗi equity hằng ngày, mỗi chiến lược và cả baseline:
+
+- Tổng lợi nhuận, CAGR
+- Max drawdown, thời gian hồi phục dài nhất
+- Sharpe (chuẩn hóa theo 365 ngày vì crypto giao dịch mỗi ngày):
+
+$$\text{Sharpe} = \sqrt{365}\cdot\frac{\bar{r}}{\sigma_r}$$
+
+- Sortino, Calmar ($\text{CAGR} / |\text{MaxDD}|$)
+- Số lệnh, tỷ lệ lệnh thắng, lợi nhuận trung bình mỗi lệnh
+- Tỷ lệ thời gian có vị thế (exposure)
+- Tổng phí và trượt giá đã trả (đo bằng % vốn)
+- **Mô phỏng cầu dao (chỉ để tham khảo):** với vài ngưỡng thử (ví dụ sụt 20%, 30%, 40% từ đỉnh vốn), cho biết cầu dao sẽ kích hoạt khi nào và kết quả cuối ra sao nếu bot ngắt lúc đó. Dùng để hiệu chỉnh ngưỡng ở `PROJECT.md` mục 5, **không** dùng để chọn chiến lược.
+- **Chi phí hòa vốn** mỗi chiều (mục 8.2)
+- **Deflated Sharpe Ratio** và **PBO**, kèm tổng số cấu hình đã thử (mục 8.3)
+- **Kết quả theo từng năm dương lịch** (lợi nhuận, drawdown, số lệnh) để thấy chiến lược chỉ hợp một giai đoạn hay không. Tập Test 2024 trở đi nằm trong một giai đoạn thị trường duy nhất, và trong một nghiên cứu với dữ liệu giai đoạn đó, buy & hold vượt các cấu hình đã tinh chỉnh.
+
+---
+
+## 10. Tiêu chí "qua vòng v1"
+
+Với **từng đồng**, một chiến lược thỏa **tất cả** điều kiện sau trên tập **Test**, sau phí và trượt giá, thì coi là "qua" ở đồng đó:
+
+1. Lợi nhuận ròng dương.
+2. Sharpe **hoặc** Calmar cao hơn buy & hold.
+3. Max drawdown không tệ hơn buy & hold.
+4. Có ít nhất **30 lệnh** (nếu ít hơn, ghi "không đủ mẫu để kết luận").
+5. Vẫn dương khi phí và trượt giá gấp đôi.
+6. Kết quả không sụp đổ khi tham số lệch ±20%.
+7. Đứng ở nửa trên của phân phối chiến lược `random`.
+
+**Kết luận chung:** chiến lược chỉ được coi là **đáng xem xét tiếp** (không phải "đảm bảo có lời") khi qua ở **ít nhất 3 trong 5 đồng** và danh mục tổng hợp (A9) cũng thỏa các điều kiện 1 đến 3. Ngưỡng 3/5 là đề xuất, xem câu hỏi mở.
+
+**Hai tầng kết luận (theo PAPERS.md).** Qua các điều kiện trên chỉ có nghĩa là *đáng xem xét tiếp*. Báo cáo ghi thêm một tầng riêng: **có bằng chứng thống kê hay không**, tức khoảng tin cậy bootstrap của chênh lệch Sharpe so với buy & hold không chứa 0 và Deflated Sharpe Ratio (xác suất Sharpe thật dương sau hiệu chỉnh) từ 0.95 trở lên. Với tập Test khoảng 3 năm, tầng này rất khó đạt, và trong các nghiên cứu về chiến lược BTC sau chi phí mình đọc thì phần lớn cũng không đạt. Không đạt tầng này thì ghi "chưa đủ bằng chứng", không ghi "thất bại".
+
+Nếu không chiến lược nào qua, v1 vẫn coi là hoàn thành: kết luận là "chưa tìm thấy edge với các họ chiến lược này".
+
+---
+
+## 11. Đầu ra mỗi lần chạy
+
+Thư mục `runs/<timestamp>_<strategy>/` chứa:
+- `manifest.json`: phiên bản mã nguồn (git hash nếu có), hash dữ liệu, config đầy đủ, seed, số cấu hình đã thử
+- `trades.csv`: danh sách lệnh (thời điểm, giá khớp, phí, trượt giá, lý do)
+- `equity.csv`: equity hằng ngày
+- `metrics.json`
+- `report.md`: bảng chỉ số, kết luận so với tiêu chí mục 10, các cảnh báo
+- `equity.png`, `drawdown.png`
+
+Kết quả tách theo từng đồng (thư mục con theo mã cặp) cộng thêm một thư mục `portfolio/` cho danh mục tổng hợp.
+
+Báo cáo phải gắn nhãn rõ: đâu là **số đo** từ dữ liệu, đâu là **giả định** (phí, trượt giá).
+
+---
+
+## 12. Cấu trúc dự án và config
+
+```
+crypto/
+├─ doc/
+│  └─ SPEC.md
+├─ data/            (không đưa vào git)
+│  ├─ raw/
+│  └─ processed/
+├─ src/crypto_bt/
+│  ├─ data.py
+│  ├─ strategies/
+│  │  ├─ base.py
+│  │  ├─ sma_cross.py
+│  │  ├─ donchian.py
+│  │  ├─ rsi_mr.py
+│  │  └─ random_baseline.py
+│  ├─ engine.py
+│  ├─ portfolio.py
+│  ├─ metrics.py
+│  └─ report.py
+├─ configs/
+│  └─ default.yaml
+├─ tests/
+├─ runs/            (không đưa vào git)
+└─ pyproject.toml
+```
+
+Ví dụ `configs/default.yaml` (tên khóa viết tiếng Anh, giá trị là mặc định ở mục 2 và 8):
+
+```yaml
+market:
+  symbols: [BTCUSDT, ETHUSDT, BNBUSDT, SOLUSDT, XRPUSDT]
+  interval: 1d          # v1; các bản sau: 1h, rồi 15m
+costs:
+  fee_per_side: 0.001
+  slippage_per_side: 0.0005
+capital:
+  initial_usdt: 1000    # mỗi đồng
+split:
+  train_end: "2021-12-31"
+  validation_end: "2023-12-31"
+strategies:
+  sma_cross:
+    fast: [10, 20, 30]
+    slow: [50, 100, 200]
+```
+
+**Lưu ý vốn thật:** nếu sau này dùng ~200k VND (khoảng 8 USD), cần kiểm tra ngưỡng giá trị lệnh tối thiểu của Binance cho `BTCUSDT`. Backtest v1 bỏ qua ràng buộc này nên kết quả theo % chưa phản ánh nó. Nếu chia ~200k VND cho 5 đồng thì mỗi đồng chỉ khoảng 1.6 USD, nhiều khả năng dưới mức lệnh tối thiểu, nên giao dịch thật với vốn này có thể chỉ chạy được một vài đồng (cần xác minh mức tối thiểu hiện hành).
+
+---
+
+## 13. Kế hoạch kiểm thử phần mềm
+
+| Loại | Nội dung |
+|---|---|
+| Look-ahead | Sửa dữ liệu **sau** ngày $t$; tín hiệu tại ngày $t$ **không được đổi**. Phải đặt điểm cắt ở **mọi** ngày quyết định, không chỉ vài điểm tùy ý: một bộ kiểm tra chỉ cắt ở vài điểm đã bỏ sót rò rỉ một ngày trong một nghiên cứu |
+| Khung thời gian lớn (v2, v3) | Khi nối đặc trưng của khung lớn vào khung nhỏ phải dịch một chu kỳ. Sai chỗ này đã làm chỉ số dự đoán ảo cao hơn khoảng 0.2 điểm ROC-AUC trong một nghiên cứu về BTC |
+| Phí/trượt giá | Dữ liệu giả nhỏ, tự tính tay và so khớp với `engine` |
+| Buy & hold | Với phí và trượt giá bằng 0, kết quả phải bằng $P_{\text{cuối}}/P_{\text{đầu}}$ |
+| Tính nhất quán | Tổng equity cuối = vốn + tổng lãi lỗ từng lệnh − tổng phí |
+| Dữ liệu | Thiếu ngày, trùng ngày, nến lỗi phải bị chặn bởi bước kiểm tra |
+| Tái lập | Chạy hai lần cùng config và seed cho kết quả giống hệt |
+
+---
+
+## 14. Cột mốc
+
+- [ ] **M1 Data:** tải, kiểm tra, cache dữ liệu `1d` của 5 cặp
+- [ ] **M2 Engine:** mô phỏng khớp lệnh + bộ test mục 13 xanh
+- [ ] **M3 Baseline:** `bh` chạy đúng trên từng đồng, có metrics, báo cáo và danh mục tổng hợp
+- [ ] **M4 Chiến lược:** `sma_cross`, `donchian`, `rsi_mr`, `random`
+- [ ] **M5 Kiểm chứng:** chia train/validation/test, độ nhạy chi phí, bootstrap, DSR và PBO, kết quả theo năm
+- [ ] **M6 Kết luận:** chạy Test một lần, đối chiếu tiêu chí mục 10, viết kết luận
+
+---
+
+## 15. Rủi ro và câu hỏi mở
+
+| Rủi ro | Cách giảm |
+|---|---|
+| Look-ahead bias lọt vào chỉ báo | Test mục 13, quy ước "quyết định ở $t$, khớp ở $t+1$" |
+| Overfitting do quét nhiều tham số | Lưới nhỏ, validation riêng, test chạy một lần |
+| Ít lệnh nên không kết luận được | Nêu rõ số lệnh, đặt ngưỡng ≥ 30, bootstrap |
+| Giá trị phí/trượt giá sai thực tế | Đặt trong config, chạy độ nhạy ×2 |
+| Dữ liệu 2017 đến nay chỉ có vài chu kỳ thị trường | Không khái quát hóa quá mức; ghi rõ trong báo cáo |
+| Kết quả quá đẹp | Coi là nghi vấn bug trước khi coi là phát hiện |
+| Thiên lệch người sống sót: 5 đồng được chọn vì **hôm nay** đang lớn, còn các đồng đã sụp đổ hoặc bị loại thì không nằm trong mẫu | Ghi rõ hạn chế trong báo cáo; không coi kết quả là bằng chứng cho crypto nói chung. Một nghiên cứu năm 2026 báo cáo rằng lợi nhuận momentum crypto không rõ khi chỉ xét các đồng sống sót và phụ thuộc mạnh vào cách cắt mẫu (mình mới đọc phần tóm tắt). Ở v1.1 thêm vài đồng đã sụp đổ nếu còn dữ liệu (cần xác minh) |
+| Tập Test khoảng 3 năm quá ngắn để phân biệt lợi thế thật với may rủi (mục 8.3) | Báo cáo khoảng tin cậy, ghi "chưa đủ bằng chứng" khi cần, không phóng đại |
+| Tập Test nằm trong một giai đoạn thị trường duy nhất | Báo cáo theo từng năm; thêm walk-forward ở v1.1 |
+| Các đồng tương quan cao, 5 đồng không phải 5 mẫu độc lập | Không coi "qua 5/5" là độ tin cậy gấp 5; xem mục 8.2 |
+
+**Câu hỏi mở:**
+1. Có chấp nhận giả định A1 đến A6 ở mục 2 không?
+2. Mốc chia Train/Validation/Test ở mục 8 đã hợp lý chưa?
+3. Danh sách 5 đồng (A7) và ngưỡng "qua ở ít nhất 3/5 đồng" (mục 10) đã hợp lý chưa?
+
+---
+
+## 16. Roadmap (ngoài v1)
+
+Mục tiêu là tiến dần đến điều kiện gần giao dịch thực tế. Mỗi bước phải qua bộ tiêu chí mục 10 (điều chỉnh cho phù hợp) trước khi sang bước sau, và có thể dừng ở bất kỳ bước nào nếu kết quả không đạt. Các yêu cầu bên dưới rút từ tài liệu đã đọc, xem `PAPERS.md`.
+
+- **v1.1 (bổ sung cho nến ngày):**
+  - Thêm luật dựa trên khối lượng (OBV kết hợp trung bình động): trong nghiên cứu lớn về BTC, lớp luật này có kết quả điều chỉnh rủi ro tốt nhất.
+  - Thêm bộ lọc chống nhiễu (số ngày giữ tối thiểu hoặc vùng không giao dịch) nếu không làm lưới tham số phình quá lớn.
+  - Thêm đánh giá phụ bằng walk-forward chọn lại tham số hằng tháng (cửa sổ chọn 12 tháng; cửa sổ ngắn hơn cho kết quả kém hơn trong nghiên cứu đó).
+  - Thêm vài đồng đã sụp đổ nếu còn dữ liệu (cần xác minh) để kiểm tra thiên lệch người sống sót.
+  - Cân nhắc CPCV: một nghiên cứu trên dữ liệu mô phỏng cho thấy nó giảm rủi ro overfitting tốt hơn walk-forward, nhưng mình mới đọc phần tóm tắt nên cần đọc toàn văn trước khi áp dụng.
+- **v2: nến 1 giờ** cho cùng 5 đồng. Lệnh nhiều hơn nên chi phí ảnh hưởng nặng hơn. Yêu cầu:
+  - **Vùng không giao dịch dựa trên chi phí**, chỉ vào lệnh khi biên lợi nhuận kỳ vọng vượt chi phí. Trong một nghiên cứu BTC theo giờ, luật vào lệnh theo dấu dự báo không có bộ lọc này từ +73.5% mỗi năm trước phí xuống −64% sau phí 0.1% (khoảng 10 nghìn lệnh), còn khi có bộ lọc thì chỉ còn vài trăm lệnh và lãi dương.
+  - Báo cáo vòng quay vị thế và số lệnh. Loại khỏi suy luận thống kê các cấu hình dưới 20 lệnh.
+  - Thử độ nhạy với mốc cắt và ranh giới thời gian (kết quả theo phiên có thể đổi lớn chỉ vì dịch một giờ).
+  - Hiệu chỉnh nhiều phép thử (Holm, SPA hoặc bootstrap khối) vì số cấu hình tăng nhanh.
+  - Hệ số chuẩn hóa Sharpe đổi từ $\sqrt{365}$ sang $\sqrt{24 \cdot 365}$.
+- **v3: nến 15 phút.** Mọi yêu cầu của v2, cộng thêm khối lượng dữ liệu lớn hơn nhiều. Nếu Python quá chậm thì lúc này mới cân nhắc viết lại `engine` bằng C++.
+- **v4:** mô hình ML dự đoán lên/xuống với walk-forward. Chỉ số phân loại như ROC-AUC khoảng 0.6 không đủ để có lãi sau chi phí, nên phải đánh giá bằng lợi nhuận ròng. Báo cáo mọi mô hình và ngưỡng đã thử.
+- **v5:** paper trading trên Binance Testnet, kèm module **cầu dao an toàn** (xem `PROJECT.md` mục 5: ngắt khi sụt vốn vượt ngưỡng, giới hạn lỗ ngày, dừng khi mất dữ liệu giá hoặc lỗi API) và nhật ký giao dịch.
+- **v6:** chỉ khi các bước trước đều qua tiêu chí và Khoa tự quyết định: thử live với số tiền rất nhỏ, API key chỉ bật quyền trade, tắt rút tiền, giới hạn theo IP. Việc bấm chạy ở bước này do chính Khoa thực hiện.
