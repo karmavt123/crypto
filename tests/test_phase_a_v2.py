@@ -82,6 +82,7 @@ def _setup_synthetic_1h_env(
         "split": {
             "train_end": "2023-12-31",
             "validation_end": "2024-01-07",
+            "holdout_end": "2024-01-15",
             "final_split": final_split,
         },
         "strategies": {
@@ -680,10 +681,13 @@ def test_v2_1h_config_grid_counts_and_fields() -> None:
     assert cfg["market"]["interval"] == "1h"
     assert cfg["split"]["train_end"] == "2023-12-31"
     assert cfg["split"]["validation_end"] == "2026-06-30"
+    assert cfg["split"]["holdout_end"] == "2026-12-04"
     assert cfg["split"]["final_split"] == "holdout"
     assert cfg["validation"]["min_trades_inference"] == 20
+    assert cfg["validation"]["min_trades_select"] == 30
     assert validation.DEFAULT_VALIDATION_CFG["min_trades_inference"] == 0
+    assert validation.DEFAULT_VALIDATION_CFG["min_trades_select"] == 0
 
-    assert len(expand_grid("sma_cross", cfg["strategies"]["sma_cross"])) == 33
-    assert len(expand_grid("donchian", cfg["strategies"]["donchian"])) == 24
+    assert len(expand_grid("sma_cross", cfg["strategies"]["sma_cross"])) == 57
+    assert len(expand_grid("donchian", cfg["strategies"]["donchian"])) == 51
     assert len(expand_grid("rsi_mr", cfg["strategies"]["rsi_mr"])) == 27

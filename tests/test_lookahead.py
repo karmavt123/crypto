@@ -83,8 +83,12 @@ def test_buy_hold_no_lookahead() -> None:
     [
         (sma_cross.signals, {"fast": 5, "slow": 20}),
         (sma_cross.signals, {"fast": 10, "slow": 50}),
+        (sma_cross.signals, {"fast": 5, "slow": 20, "band": 0.01}),
+        (sma_cross.signals, {"fast": 10, "slow": 50, "band": 0.003}),
         (donchian.signals, {"n_entry": 20, "n_exit": 10}),
         (donchian.signals, {"n_entry": 10, "n_exit": 5}),
+        (donchian.signals, {"n_entry": 20, "n_exit": 10, "band": 0.01}),
+        (donchian.signals, {"n_entry": 10, "n_exit": 5, "band": 0.003}),
         (rsi_mr.signals, {"period": 14, "buy_th": 30, "sell_th": 70}),
         (rsi_mr.signals, {"period": 7, "buy_th": 25, "sell_th": 60}),
     ],

@@ -162,14 +162,26 @@ Các đồng có ngày bắt đầu khác nhau nên tập Train dài ngắn khá
 |---|---|---|---|
 | Train | đầu dữ liệu giờ đến 2023-12-31 | chưa dùng cho nến giờ | Chọn tham số |
 | Validation | 2024-01-01 đến 2026-06-30 | **đã bị nhìn** ở mức nến ngày (Test của v1) | Kiểm tra tham số sống sót, chạy lặp được. Coi là chẩn đoán, không phải bằng chứng độc lập |
-| Holdout mềm | 2026-07-01 đến hết dữ liệu | **đã bị nhìn một phần**: số tổng và bảng theo năm của nến ngày trong v1 đã bao gồm đoạn này, nến giờ thì chưa | Chạy **một lần** mỗi cấu hình sau khi khóa tham số (khóa riêng cho v2, theo cặp chiến lược và khung thời gian) |
+| Holdout mềm | 2026-07-01 đến 2026-12-04 (đóng băng, v2.1) | **đã bị nhìn một phần**: số tổng và bảng theo năm của nến ngày trong v1 đã bao gồm đoạn này, nến giờ thì chưa | Chạy **một lần** mỗi cấu hình sau khi khóa tham số (khóa riêng cho v2, theo cặp chiến lược và khung thời gian) |
 | Forward test | từ ngày khóa trở đi | **chưa tồn tại** lúc khóa | Cổng cuối trước khi nghĩ đến tiền thật, ghi tín hiệu (hoặc paper trading ở v5) trên dữ liệu thời gian thực |
 
 Quy tắc:
 1. **Khóa trước khi chạy Holdout mềm và Forward test:** commit hash, tham số, hash config. Đổi bất cứ thứ gì sau khi đã thấy kết quả Holdout mềm thì Holdout mềm coi như đã hỏng cho cấu hình đó, và Forward test phải bắt đầu lại.
-2. **Chỉ cấu hình qua tiêu chí mục 10 trên Validation và Holdout mềm** mới được đưa vào Forward test. Kết quả nến ngày của v1 không dùng làm cổng cho v2.
-3. **Forward test:** độ dài tối thiểu, số lệnh tối thiểu và tiêu chí qua phải ghi vào SPEC **trước khi bắt đầu**. Đề xuất ban đầu: ít nhất 3 tháng và đủ lệnh theo mục 8.3; Khoa xác nhận hoặc đổi.
-4. **Holdout mềm ngắn** (khoảng 5 tháng), nên tầng "bằng chứng thống kê" gần như không thể đạt ở đây. Nó chỉ dùng để loại bớt, không để khẳng định.
+2. **Chỉ cấu hình qua tiêu chí mục 10 trên Validation và qua cổng loại bớt (mục 8.1.2) trên Holdout mềm** mới được đưa vào Forward test. Kết quả nến ngày của v1 không dùng làm cổng cho v2.
+3. **Forward test (chốt v2.1):** dài ít nhất 3 tháng, dùng cùng cổng loại bớt mục 8.1.2, không có số lệnh tối thiểu (chỉ báo số lệnh). Lý do: luật chậm chỉ có khoảng 8 lệnh trong 3 tháng, nên đòi đủ lệnh theo mục 8.3 là không thể đạt.
+4. **Holdout mềm ngắn** (khoảng 5 tháng, kỳ vọng chừng 16 lệnh với `donchian`), nên tầng "bằng chứng thống kê" và điều kiện 4 (30 lệnh) gần như không thể đạt ở đây. Nó chỉ dùng để loại bớt, không để khẳng định.
+5. **Ngày cuối Holdout mềm được đóng băng** bằng `split.holdout_end` trong config. Khóa Holdout ghi ngày đầu, ngày cuối thực tế, số nến và hash từng file dữ liệu. Không chạy nếu dữ liệu chưa phủ hết đến `holdout_end`.
+
+### 8.1.2 Cổng loại bớt cho Holdout mềm và Forward test (chốt v2.1, 2026-12-05, trước khi chạy Holdout)
+
+Ở hai tập này **không dùng** kết luận mục 10 (vì điều kiện 4 không thể đạt với mẫu ngắn). Thay vào đó, trên **danh mục**, sau phí và trượt giá:
+
+- **h1.** Lợi nhuận ròng dương.
+- **h2.** Max drawdown không tệ hơn buy & hold.
+- **h3.** Vẫn dương khi phí và trượt giá gấp đôi.
+- **h4.** Không đồng nào chiếm quá 70% phần lãi của danh mục (tính trên các đồng có lãi; chỉ xét khi h1 đúng).
+
+Qua cả 4 thì ghi **"chưa bị loại"**, trượt bất kỳ điều kiện nào thì ghi **"bị loại"**. Luôn báo số lệnh, kèm cảnh báo "mẫu nhỏ" khi dưới 30. Qua cổng này **không phải bằng chứng**; các chỉ số khác (điều kiện mục 10 từng đồng, bootstrap, DSR) vẫn được báo cáo để tham khảo.
 
 ### 8.2 Kiểm tra độ bền
 - **Độ nhạy tham số:** dịch tham số tốt nhất ±20%; kết quả phải suy giảm êm, không sụp đổ (tìm "cao nguyên", tránh "đỉnh nhọn").
@@ -377,8 +389,10 @@ Mục tiêu là tiến dần đến điều kiện gần giao dịch thực tế
 - **v2: nến 1 giờ** cho cùng 5 đồng. Lệnh nhiều hơn nên chi phí ảnh hưởng nặng hơn. Chia dữ liệu theo mục 8.1.1. Yêu cầu:
   - **Vùng không giao dịch dựa trên chi phí**, chỉ vào lệnh khi biên lợi nhuận kỳ vọng vượt chi phí. Trong một nghiên cứu BTC theo giờ, luật vào lệnh theo dấu dự báo không có bộ lọc này từ +73.5% mỗi năm trước phí xuống −64% sau phí 0.1% (khoảng 10 nghìn lệnh), còn khi có bộ lọc thì chỉ còn vài trăm lệnh và lãi dương.
   - Báo cáo vòng quay vị thế và số lệnh. Loại khỏi suy luận thống kê các cấu hình dưới 20 lệnh.
+  - *(v2.1)* Khi chọn cấu hình tốt nhất trên Train, chỉ xét cấu hình có ít nhất **30 lệnh** cho cả danh mục (cùng ngưỡng điều kiện 4), vì ngưỡng 20 để lọt cấu hình may nhờ vài lệnh.
   - Thử độ nhạy với mốc cắt và ranh giới thời gian (kết quả theo phiên có thể đổi lớn chỉ vì dịch một giờ).
   - Hiệu chỉnh nhiều phép thử (Holm, SPA hoặc bootstrap khối) vì số cấu hình tăng nhanh.
+  - *(v2.1, chốt trước khi có dữ liệu mới)* SPA và Holm so với **buy & hold đã khớp biến động**: lợi suất ngày của buy & hold được nhân với $\sigma_k / \sigma_{BH}$ (độ lệch chuẩn lợi suất ngày của cấu hình $k$ chia của buy & hold, tính trên cùng tập) trước khi trừ. Lợi suất dư trung bình dương khi và chỉ khi Sharpe theo ngày của cấu hình cao hơn buy & hold, nên phép thử hỏi đúng câu "hơn buy & hold khi cùng mức rủi ro". Bản v2 (so lợi suất trung bình thô) cho p = 1.00 vì buy & hold biến động gấp đôi. *Ghi chú trung thực:* quyết định này đưa ra sau khi đã thấy p = 1.00 trên Validation; Holdout chưa chạy. Kết quả SPA vẫn chỉ để chẩn đoán, không đổi kết luận.
   - Hệ số chuẩn hóa Sharpe đổi từ $\sqrt{365}$ sang $\sqrt{24 \cdot 365}$.
 - **v3: nến 15 phút.** Mọi yêu cầu của v2, cộng thêm khối lượng dữ liệu lớn hơn nhiều. Nếu Python quá chậm thì lúc này mới cân nhắc viết lại `engine` bằng C++.
 - **v4:** mô hình ML dự đoán lên/xuống với walk-forward. Chỉ số phân loại như ROC-AUC khoảng 0.6 không đủ để có lãi sau chi phí, nên phải đánh giá bằng lợi nhuận ròng. Báo cáo mọi mô hình và ngưỡng đã thử.

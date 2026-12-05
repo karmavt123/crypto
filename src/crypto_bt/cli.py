@@ -59,9 +59,19 @@ def split(df: pd.DataFrame, cfg: dict, name: str) -> tuple[pd.DataFrame, pd.Data
     elif name == "trainval":
         warmup_df = df.loc[df.index < val_cutoff]
         split_df = warmup_df
-    elif name in ("test", "holdout"):
+    elif name == "test":
         warmup_df = df
         split_df = df.loc[df.index >= val_cutoff]
+    elif name == "holdout":
+        holdout_end_raw = split_cfg.get("holdout_end")
+        if holdout_end_raw is not None and str(holdout_end_raw).strip() != "":
+            holdout_end = _match_tz(pd.Timestamp(holdout_end_raw), df.index)
+            holdout_cutoff = holdout_end + one_day
+            warmup_df = df.loc[df.index < holdout_cutoff]
+            split_df = df.loc[(df.index >= val_cutoff) & (df.index < holdout_cutoff)]
+        else:
+            warmup_df = df
+            split_df = df.loc[df.index >= val_cutoff]
     else:
         raise ValueError(
             f"Unknown split {name!r}; expected 'train', 'validation', 'trainval', 'test', or 'holdout'"
@@ -178,6 +188,7 @@ def record_holdout_lock(
     runs_dir: str | Path | None = None,
     timestamp: datetime | None = None,
     git_commit: str | None = None,
+    data_manifest: dict | None = None,
 ) -> dict[str, dict]:
     """Record a successful holdout-split run for (strategy, interval) in holdout_lock.json."""
     lock = load_holdout_lock(runs_dir)
@@ -187,12 +198,31 @@ def record_holdout_lock(
     else:
         now_utc = now_utc.astimezone(timezone.utc)
 
+    data_summary: dict[str, dict] = {}
+    if data_manifest is not None:
+        for sym, info in data_manifest.items():
+            data_summary[sym] = {
+                "split_first_date": info.get("split_first_date"),
+                "split_last_date": info.get("split_last_date"),
+                "split_rows": info.get("split_rows"),
+                "sha256": info.get("sha256"),
+            }
+
+    holdout_end_raw = (config.get("split") or {}).get("holdout_end")
+    holdout_end_val = (
+        str(holdout_end_raw)
+        if holdout_end_raw is not None and str(holdout_end_raw).strip() != ""
+        else None
+    )
+
     key = holdout_lock_key(strategy, interval)
     lock[key] = {
         "timestamp": now_utc.isoformat(),
         "params": dict(params) if params is not None else {},
         "git_commit": git_commit if git_commit is not None else report._git_commit(),
         "config_sha256": report.config_sha256(config),
+        "holdout_end": holdout_end_val,
+        "data": data_summary,
     }
     p = holdout_lock_path(runs_dir)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -305,6 +335,13 @@ def backtest(
             periods_per_year=ppy,
         )
         filled_bars = int(df["filled"].sum()) if "filled" in df.columns else 0
+        if "filled" in split_df.columns:
+            filled_col = split_df["filled"]
+            fills_on_filled = int(
+                sum(1 for trade in raw_trades if bool(filled_col.iloc[int(trade["index"])]))
+            )
+        else:
+            fills_on_filled = 0
         data_manifest[symbol] = {
             "path": str(p),
             "sha256": sha,
@@ -314,6 +351,7 @@ def backtest(
             "split_last_date": split_df.index[-1].isoformat(),
             "split_rows": len(split_df),
             "filled_bars": filled_bars,
+            "fills_on_filled_bars": fills_on_filled,
         }
 
     port_equity = portfolio.combine(symbol_equities, initial=initial)
@@ -517,6 +555,8 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
     slippage = float(cfg["costs"]["slippage_per_side"])
     val_cfg = {**validation.DEFAULT_VALIDATION_CFG, **(cfg.get("validation") or {})}
     min_trades_inf = int(val_cfg.get("min_trades_inference", 0))
+    min_trades_sel = int(val_cfg.get("min_trades_select", 0))
+    min_trades_eff = max(min_trades_inf, min_trades_sel)
 
     strategies_cfg = cfg.get("strategies") or {}
     grid_spec = strategies_cfg.get(args.strategy)
@@ -601,7 +641,7 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
     eligible = [
         item
         for item in evaluated
-        if int(item["portfolio_metrics"].get("num_trades") or 0) >= min_trades_inf
+        if int(item["portfolio_metrics"].get("num_trades") or 0) >= min_trades_eff
     ]
     best = eligible[0] if eligible else None
 
@@ -622,13 +662,16 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
             "split": args.split,
             "interval": interval,
             "min_trades_inference": min_trades_inf,
+            "min_trades_select": min_trades_sel,
+            "min_trades_threshold": min_trades_eff,
             "best": None,
             "params": None,
             "portfolio_metrics": None,
             "symbol_metrics": None,
             "message": (
-                f"No config met min_trades_inference={min_trades_inf} "
-                f"(all {len(evaluated)} configs had fewer portfolio round trips)."
+                f"No config met selection threshold={min_trades_eff} "
+                f"(max(min_trades_inference={min_trades_inf}, min_trades_select={min_trades_sel}); "
+                f"all {len(evaluated)} configs had fewer portfolio round trips)."
             ),
             "configs_evaluated": len(evaluated),
             "configs_eligible": 0,
@@ -641,6 +684,8 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
             "split": args.split,
             "interval": interval,
             "min_trades_inference": min_trades_inf,
+            "min_trades_select": min_trades_sel,
+            "min_trades_threshold": min_trades_eff,
             "params": best["params"],
             "portfolio_metrics": best["portfolio_metrics"],
             "symbol_metrics": best["symbol_metrics"],
@@ -655,15 +700,18 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
     if best is None:
         print(
             f"Best config ({args.strategy}, {args.split}): None — "
-            f"no config met min_trades_inference={min_trades_inf} "
-            f"(all {len(evaluated)} configs below threshold)."
+            f"no config met selection threshold={min_trades_eff} "
+            f"(max(min_trades_inference={min_trades_inf}, min_trades_select={min_trades_sel}); "
+            f"all {len(evaluated)} configs below threshold)."
         )
     else:
         best_sharpe = best["portfolio_metrics"].get("sharpe")
         sharpe_str = "N/A" if best_sharpe is None else f"{best_sharpe:.4f}"
         print(
             f"Best config ({args.strategy}, {args.split}): "
-            f"{trials.canonical_params(best['params'])} (portfolio Sharpe={sharpe_str})"
+            f"{trials.canonical_params(best['params'])} (portfolio Sharpe={sharpe_str}; "
+            f"threshold={min_trades_eff} "
+            f"[min_trades_inference={min_trades_inf}, min_trades_select={min_trades_sel}])"
         )
     return 0
 
@@ -695,6 +743,24 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
+    holdout_end_raw = (cfg.get("split") or {}).get("holdout_end")
+    if args.split == "holdout":
+        if holdout_end_raw is None or str(holdout_end_raw).strip() == "":
+            print(
+                "Error: --split holdout requires split.holdout_end in config "
+                "(SPEC 8.1.1 rule 5: holdout end date must be frozen).",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            pd.Timestamp(holdout_end_raw)
+        except (TypeError, ValueError) as exc:
+            print(
+                f"Error: invalid split.holdout_end {holdout_end_raw!r}: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+
     val_cfg = {**validation.DEFAULT_VALIDATION_CFG, **(cfg.get("validation") or {})}
     seed = int(val_cfg["seed"])
     random_runs = int(val_cfg["random_runs"])
@@ -715,6 +781,29 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         df = data.load(symbol, interval=interval)
         p = data.processed_path(symbol, interval=interval)
         loaded_data[symbol] = (df, p, data.file_sha256(p))
+
+    if args.split == "holdout":
+        interval_td = timeframe.interval_timedelta(interval)
+        for symbol in symbols:
+            df, _, _ = loaded_data[symbol]
+            if df.empty:
+                print(
+                    f"Error: no data loaded for {symbol}; cannot cover split.holdout_end={holdout_end_raw!r}.",
+                    file=sys.stderr,
+                )
+                return 2
+            holdout_end_ts = _match_tz(pd.Timestamp(holdout_end_raw), df.index)
+            required_last_bar = holdout_end_ts + pd.Timedelta(days=1) - interval_td
+            actual_last_bar = df.index[-1]
+            if actual_last_bar < required_last_bar:
+                print(
+                    f"Error: data for {symbol} ends at {actual_last_bar.isoformat()}, "
+                    f"which is earlier than required last bar {required_last_bar.isoformat()} "
+                    f"for split.holdout_end={holdout_end_raw!r} (interval={interval}). "
+                    "Refusing to run holdout until data covers the full last day.",
+                    file=sys.stderr,
+                )
+                return 2
 
     strategy_fn = STRATEGIES[args.strategy]
     split_dfs: dict[str, pd.DataFrame] = {}
@@ -835,6 +924,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     timing_specs: list[tuple[str, str, int, pd.Timedelta | None]] = [
         ("delay_1bar", "+1 bar execution delay", 1, None),
         ("delay_2bar", "+2 bars execution delay", 2, None),
+        ("delay_3bar", "+3 bars execution delay", 3, None),
+        ("delay_6bar", "+6 bars execution delay", 6, None),
     ]
     if is_subdaily:
         timing_specs.extend(
@@ -1161,9 +1252,11 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         if mt_kept_cols:
             bh_daily = validation.daily_returns(bh_res["portfolio_equity"]).rename("__bh__")
             mt_df = pd.concat([bh_daily] + mt_kept_cols, axis=1, join="inner").dropna(how="any")
-            bh_arr = mt_df["__bh__"].to_numpy(dtype=np.float64)[:, None]
+            bh_arr = mt_df["__bh__"].to_numpy(dtype=np.float64)
             strat_cols = [s.name for s in mt_kept_cols]
-            mt_excess_matrix = mt_df[strat_cols].to_numpy(dtype=np.float64) - bh_arr
+            strat_arr = mt_df[strat_cols].to_numpy(dtype=np.float64)
+            # shortcut: vol scaling is estimated once on the full sample, not re-estimated per bootstrap draw
+            mt_excess_matrix = validation.vol_matched_excess(strat_arr, bh_arr)
             if eval_cfg_key in mt_kept_keys:
                 mt_evaluated_idx = mt_kept_keys.index(eval_cfg_key)
         else:
@@ -1194,6 +1287,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         mt_evaluated_idx=mt_evaluated_idx,
         mt_note=mt_note,
         mt_rng=np.random.default_rng(seed + 1),
+        mt_benchmark="buy_hold_vol_matched",
     )
 
     # 10. Spec Section 10 criteria
@@ -1218,6 +1312,19 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         }
         for sym in symbols
     }
+    holdout_gate_result: dict | None = None
+    if args.split == "holdout":
+        min_rt = int(
+            val_cfg.get("min_round_trips", validation.DEFAULT_VALIDATION_CFG["min_round_trips"])
+        )
+        holdout_gate_result = validation.holdout_gate(
+            portfolio=base_res["portfolio_metrics"],
+            bh_portfolio=bh_res["portfolio_metrics"],
+            return_2x_portfolio=res_2x["portfolio_metrics"].get("total_return"),
+            coin_contrib=coin_contrib,
+            min_round_trips=min_rt,
+        )
+
     criteria_result = validation.criteria(
         per_coin=per_coin_criteria_input,
         bh_per_coin=bh_res["symbol_metrics"],
@@ -1226,6 +1333,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         cfg=val_cfg,
         split_name=args.split,
         statistics=stats_result,
+        holdout_gate=holdout_gate_result,
     )
 
     validation_payload = validation.sanitize_json(
@@ -1296,7 +1404,14 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     if args.split == "test":
         record_test_lock(args.strategy, params, runs_dir=runs_dir)
     elif args.split == "holdout":
-        record_holdout_lock(args.strategy, interval, params, cfg, runs_dir=runs_dir)
+        record_holdout_lock(
+            args.strategy,
+            interval,
+            params,
+            cfg,
+            runs_dir=runs_dir,
+            data_manifest=base_res["data_manifest"],
+        )
 
     print(f"Validation run written to {run_dir}")
     print(f"Verdict ({args.split}): {criteria_result['verdict']}")

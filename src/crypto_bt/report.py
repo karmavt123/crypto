@@ -265,6 +265,15 @@ def _render_report_md(
             f"| {sym} | {info['first_date']} | {info['last_date']} | "
             f"{info['split_first_date']} | {info['split_last_date']} | {info['split_rows']} |"
         )
+    total_fills_on_filled = sum(
+        int(info.get("fills_on_filled_bars", 0) or 0) for info in data_manifest.values()
+    )
+    lines.extend(
+        [
+            "",
+            f"- **Fills on gap-filled bars (total across symbols):** `{total_fills_on_filled}`",
+        ]
+    )
 
     candle_desc = "daily" if interval == "1d" else f"{interval}"
     bar_unit = "day" if interval == "1d" else f"bar ({interval})"

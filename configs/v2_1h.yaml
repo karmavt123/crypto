@@ -9,10 +9,11 @@ capital:
 split:
   train_end: "2023-12-31"
   validation_end: "2026-06-30"
+  holdout_end: "2026-12-04"
   final_split: holdout
 strategies:
-  sma_cross: {fast: [12, 24, 72, 168], slow: [168, 480, 1200], band: [0.0, 0.003, 0.01]}
-  donchian: {n_entry: [24, 72, 168, 480], n_exit: [12, 48, 168], band: [0.0, 0.003, 0.01]}
+  sma_cross: {fast: [12, 24, 72, 168], slow: [168, 480, 1200, 1800, 2400], band: [0.0, 0.003, 0.01]}
+  donchian: {n_entry: [24, 72, 168, 480, 720, 960], n_exit: [12, 48, 168, 336], band: [0.0, 0.003, 0.01]}
   rsi_mr: {period: [14, 24, 72], buy_th: [20, 25, 30], sell_th: [50, 60, 70]}
 validation:
   seed: 42
@@ -23,6 +24,7 @@ validation:
   min_round_trips: 30
   min_coins_pass: 3
   min_trades_inference: 20
+  min_trades_select: 30
   bootstrap_runs: 2000
   bootstrap_mean_block: 20
   pbo_blocks: 16

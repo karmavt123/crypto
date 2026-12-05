@@ -995,11 +995,13 @@ def test_validate_cli_end_to_end_and_test_lock(
     assert stats["multiple_testing"]["evaluated_in_universe"] is True
     assert isinstance(stats["multiple_testing"]["evaluated_survives_holm"], bool)
     assert stats["multiple_testing"]["spa"]["p_value"] is not None
-    # 1d timing sensitivity runs +1/+2 bar delays only (no sub-daily start shifts)
+    # 1d timing sensitivity runs +1/+2/+3/+6 bar delays only (no sub-daily start shifts)
     assert val_data["timing_sensitivity"]["is_subdaily"] is False
     assert [v["key"] for v in val_data["timing_sensitivity"]["variants"]] == [
         "delay_1bar",
         "delay_2bar",
+        "delay_3bar",
+        "delay_6bar",
     ]
 
     # report.md includes all required validation and Phase 3b statistical sections
@@ -1472,13 +1474,15 @@ def test_validate_cli_hourly_end_to_end(
     assert 0.0 <= mt["spa"]["p_value"] <= 1.0
     assert len(mt["holm"]["adjusted_p_values"]) == mt["n_tested"]
 
-    # Timing sensitivity has delay (+1, +2) and sub-daily shifts (+1h, +12h)
+    # Timing sensitivity has delay (+1, +2, +3, +6) and sub-daily shifts (+1h, +12h)
     ts = val_data["timing_sensitivity"]
     assert ts["interval"] == "1h"
     assert ts["is_subdaily"] is True
     assert [v["key"] for v in ts["variants"]] == [
         "delay_1bar",
         "delay_2bar",
+        "delay_3bar",
+        "delay_6bar",
         "start_shift_1h",
         "start_shift_12h",
     ]

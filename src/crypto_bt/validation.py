@@ -27,6 +27,7 @@ DEFAULT_VALIDATION_CFG: dict[str, Any] = {
     "min_round_trips": 30,
     "min_coins_pass": 3,
     "min_trades_inference": 0,
+    "min_trades_select": 0,
     "bootstrap_runs": 2000,
     "bootstrap_mean_block": 20,
     "pbo_blocks": 16,
@@ -34,7 +35,7 @@ DEFAULT_VALIDATION_CFG: dict[str, Any] = {
 }
 
 VERDICT_NOTE = (
-    "Only the Test split gives the final verdict (or the Holdout split when configured; "
+    "Only the Test split gives the final verdict (Holdout uses the SPEC 8.1.2 gate; "
     "train and validation split results are diagnostic only)."
 )
 
@@ -774,6 +775,69 @@ def _check_c1_c3(m: dict[str, Any], bh_m: dict[str, Any]) -> tuple[bool, bool, b
     return c1, c2, c3
 
 
+def holdout_gate(
+    portfolio: dict[str, Any],
+    bh_portfolio: dict[str, Any],
+    return_2x_portfolio: float | None,
+    coin_contrib: dict[str, Any],
+    min_round_trips: int,
+    max_coin_share: float = 0.7,
+) -> dict[str, Any]:
+    """Evaluate SPEC 8.1.2 elimination gate for short Holdout / Forward splits."""
+    tr = portfolio.get("total_return")
+    h1 = _is_finite_num(tr) and float(tr) > 0.0
+
+    mdd = portfolio.get("max_drawdown")
+    bh_mdd = bh_portfolio.get("max_drawdown")
+    h2 = _is_finite_num(mdd) and _is_finite_num(bh_mdd) and float(mdd) >= float(bh_mdd)
+
+    h3 = _is_finite_num(return_2x_portfolio) and float(return_2x_portfolio) > 0.0
+
+    per_coin = (coin_contrib or {}).get("per_coin") or {}
+    pos_pnls = [
+        float(entry["pnl"])
+        for entry in per_coin.values()
+        if isinstance(entry, dict) and _is_finite_num(entry.get("pnl")) and float(entry["pnl"]) > 0.0
+    ]
+    pos_sum = float(sum(pos_pnls))
+    best_coin_share: float | None = (
+        float(max(pos_pnls) / pos_sum) if (pos_pnls and pos_sum > 0.0) else None
+    )
+    max_share_f = float(max_coin_share)
+    h4 = bool(
+        h1
+        and best_coin_share is not None
+        and math.isfinite(best_coin_share)
+        and best_coin_share <= max_share_f
+    )
+
+    checks = {
+        "h1": h1,
+        "h2": h2,
+        "h3": h3,
+        "h4": h4,
+    }
+    passed = all(checks.values())
+    verdict = "not eliminated" if passed else "eliminated"
+
+    nt = portfolio.get("num_trades")
+    num_trades = int(nt) if nt is not None else 0
+    min_rt = int(min_round_trips)
+    low_sample_warning = num_trades < min_rt
+
+    return {
+        "checks": checks,
+        "passed": passed,
+        "verdict": verdict,
+        "best_coin_share": best_coin_share,
+        "max_coin_share": max_share_f,
+        "num_trades": num_trades,
+        "min_round_trips": min_rt,
+        "low_sample_warning": low_sample_warning,
+        "note": "Passing this gate means 'not eliminated yet', not evidence.",
+    }
+
+
 def criteria(
     per_coin: dict[str, dict[str, Any]],
     bh_per_coin: dict[str, dict[str, Any]],
@@ -782,6 +846,7 @@ def criteria(
     cfg: dict[str, Any],
     split_name: str | None = None,
     statistics: dict[str, Any] | None = None,
+    holdout_gate: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate Spec Section 10 v1.1 pass criteria per coin and overall.
 
@@ -884,7 +949,7 @@ def criteria(
     else:
         stat_tier = "not enough evidence"
 
-    return {
+    result: dict[str, Any] = {
         "criteria_version": "v1.1",
         "per_coin": coin_results,
         "portfolio": {
@@ -904,6 +969,10 @@ def criteria(
             split_name in ("test", "holdout")
         ) if split_name is not None else None,
     }
+    if split_name == "holdout" and holdout_gate is not None:
+        result["holdout_gate"] = holdout_gate
+        result["verdict"] = str(holdout_gate["verdict"])
+    return result
 
 
 def daily_returns(equity: pd.Series) -> pd.Series:
@@ -1565,6 +1634,32 @@ def _build_pbo_result(
     }
 
 
+def vol_matched_excess(
+    strat_returns: np.ndarray,
+    bh_returns: np.ndarray,
+) -> np.ndarray:
+    """Compute excess returns vs volatility-matched buy & hold: r_k - r_bh * (std(r_k) / std(r_bh)).
+
+    Uses sample std (ddof=1) on the aligned return matrix. Falls back to raw excess
+    ``r_k - r_bh`` if ``std(r_bh) == 0`` or is not finite (e.g. T < 2).
+    """
+    # shortcut: vol scaling is estimated once on the full sample, not re-estimated per bootstrap draw
+    S = np.asarray(strat_returns, dtype=np.float64)
+    bh = np.asarray(bh_returns, dtype=np.float64)
+    if S.ndim != 2:
+        raise ValueError("strat_returns must be a 2D array (T x K)")
+    if bh.ndim != 1 or len(bh) != S.shape[0]:
+        raise ValueError("bh_returns must be a 1D array with length matching strat_returns rows")
+    if S.shape[0] < 2:
+        return S - bh[:, None]
+    std_bh = float(np.std(bh, ddof=1))
+    if not math.isfinite(std_bh) or std_bh == 0.0:
+        return S - bh[:, None]
+    std_k = np.std(S, axis=0, ddof=1)
+    scale = np.where(np.isfinite(std_k), std_k / std_bh, 1.0)
+    return S - bh[:, None] * scale[None, :]
+
+
 def _build_multiple_testing_result(
     excess_matrix: np.ndarray | None,
     n_boot: int,
@@ -1575,6 +1670,7 @@ def _build_multiple_testing_result(
     note: str | None = None,
     default_note: str = "Not applicable (buy_hold or no parameter grids configured).",
     alpha: float = 0.05,
+    benchmark: str = "buy_hold_vol_matched",
 ) -> dict[str, Any]:
     if excess_matrix is None:
         return {
@@ -1587,6 +1683,7 @@ def _build_multiple_testing_result(
                 "n_configs": 0,
                 "T": 0,
             },
+            "benchmark": benchmark,
             "n_tested": 0,
             "n_excluded": int(n_excluded),
             "evaluated_in_universe": False,
@@ -1644,6 +1741,7 @@ def _build_multiple_testing_result(
     return {
         "spa": spa_res,
         "holm": holm_res,
+        "benchmark": benchmark,
         "n_tested": K,
         "n_excluded": int(n_excluded),
         "evaluated_in_universe": bool(evaluated_in_universe),
@@ -1672,6 +1770,7 @@ def statistics_section(
     mt_evaluated_idx: int | None = None,
     mt_note: str | None = None,
     mt_rng: Any = None,
+    mt_benchmark: str = "buy_hold_vol_matched",
 ) -> dict[str, Any]:
     """Compute statistical inference (bootstrap CIs, DSR, PBO, pooled PBO, SPA/Holm, tier)."""
     val_cfg = {
@@ -1751,6 +1850,7 @@ def statistics_section(
         n_excluded=mt_n_excluded,
         evaluated_idx=mt_evaluated_idx,
         note=mt_note,
+        benchmark=mt_benchmark,
     )
 
     pm = base_res.get("portfolio_metrics") if isinstance(base_res, dict) else None
@@ -2109,6 +2209,37 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
         )
     sections.append("\n".join(lines))
 
+    # 8b. Holdout gate (SPEC 8.1.2, rendered only when present)
+    hg = crit.get("holdout_gate")
+    if isinstance(hg, dict):
+        hg_chk = hg.get("checks") or {}
+        max_share_pct = _fmt_pct(hg.get("max_coin_share"))
+        best_share_pct = _fmt_pct(hg.get("best_coin_share"))
+        hg_trades = hg.get("num_trades", 0)
+        hg_min_rt = hg.get("min_round_trips", crit.get("min_round_trips", 30))
+        hg_warn = (
+            f"YES (low sample: {hg_trades} < {hg_min_rt} round trips)"
+            if hg.get("low_sample_warning")
+            else "NO"
+        )
+        hg_lines = [
+            "## Holdout Gate (SPEC 8.1.2)",
+            "",
+            f"> **Note:** {hg.get('note', '')}",
+            "",
+            "| Check | Condition | Result |",
+            "|---|---|---|",
+            f"| h1 | Portfolio net total return > 0 | {_fmt_bool(bool(hg_chk.get('h1')))} |",
+            f"| h2 | Portfolio max drawdown >= B&H max drawdown | {_fmt_bool(bool(hg_chk.get('h2')))} |",
+            f"| h3 | Portfolio net total return at 2x costs > 0 | {_fmt_bool(bool(hg_chk.get('h3')))} |",
+            f"| h4 | h1 and best coin share of positive coin PnLs <= {max_share_pct} | {_fmt_bool(bool(hg_chk.get('h4')))} |",
+            "",
+            f"- **Gate verdict:** **{hg.get('verdict', 'N/A')}**",
+            f"- **Best coin share (of positive coin PnLs):** `{best_share_pct}` (max allowed: `{max_share_pct}`)",
+            f"- **Portfolio round trips:** `{hg_trades}` · **Low-sample warning:** {hg_warn}",
+        ]
+        sections.append("\n".join(hg_lines))
+
     # 9. Statistical evidence (Phase 3b)
     stats = validation_data.get("statistics")
     if isinstance(stats, dict):
@@ -2227,6 +2358,14 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
         if isinstance(mt, dict):
             spa = mt.get("spa") or {}
             holm = mt.get("holm") or {}
+            mt_bench = mt.get("benchmark")
+            if mt_bench == "buy_hold_vol_matched":
+                mt_excess_desc = (
+                    "excess vs volatility-matched buy & hold "
+                    "(mean > 0 iff daily Sharpe > B&H daily Sharpe)"
+                )
+            else:
+                mt_excess_desc = "daily excess returns vs Buy & Hold"
             lines.extend(
                 [
                     "",
@@ -2234,7 +2373,7 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
                     "",
                     "> **Diagnostic only** — Hansen (2005) consistent SPA test and Holm-Bonferroni "
                     "bootstrap step-down over all configured strategy grids on the evaluated split "
-                    "(daily excess returns vs Buy & Hold); tier rule unchanged.",
+                    f"({mt_excess_desc}); tier rule unchanged.",
                     "",
                     f"- **Configs tested:** `{mt.get('n_tested', 0)}` · "
                     f"**Excluded (< min_trades_inference):** `{mt.get('n_excluded', 0)}`",
