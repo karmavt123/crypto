@@ -1,13 +1,13 @@
 # v1 Report — Crypto Strategy Backtester
 
-> Ngày: 2026-12-05 · Phạm vi: v1 theo `SPEC.md` (nến ngày, 5 đồng, chỉ backtest) · Đi kèm: `PROJECT.md`, `SPEC.md`, `PAPERS.md`
+> Ngày: 2026-12-05 (cập nhật v1.1 cùng ngày, xem mục 2.4) · Phạm vi: v1 theo `SPEC.md` (nến ngày, 5 đồng, chỉ backtest) · Đi kèm: `PROJECT.md`, `SPEC.md`, `PAPERS.md`
 > Cách làm: Claude lập kế hoạch và review, Gemini (Antigravity CLI `agy`) review kế hoạch và viết code, Claude đọc lại toàn bộ code, chạy test và chạy thật.
 
 ---
 
 ## 1. Trạng thái hiện tại và những việc đã làm
 
-**Trạng thái:** v1 đã xong mọi cột mốc M1 đến M5. M6 (chạy tập Test một lần) **chưa chạy**, vì Khoa quyết định coi kết quả trên tập Validation là kết quả của v1 (mục 4).
+**Trạng thái:** v1 đã xong mọi cột mốc M1 đến M5, và bản **v1.1** (sửa theo `v1_feedback.md`) đã xong, commit `ae1bed8`. M6 (chạy tập Test một lần) **chưa chạy**, vì Khoa quyết định coi kết quả trên tập Validation là kết quả của v1 (mục 4).
 
 | Cột mốc (SPEC mục 14) | Trạng thái | Nằm ở đâu |
 |---|---|---|
@@ -34,7 +34,7 @@ python -m crypto_bt validate --strategy sma_cross --params '{"fast":10,"slow":50
 
 Kết quả nằm trong `runs/` (không đưa lên git). Mỗi lần chạy có `report.md`, `validation.json`, `manifest.json`, CSV và biểu đồ.
 
-**Kiểm thử:** 59 test, tất cả qua (`python -m pytest -q`). Test dùng dữ liệu giả, không cần mạng.
+**Kiểm thử:** 64 test, tất cả qua (`python -m pytest -q`). Test dùng dữ liệu giả, không cần mạng.
 
 **Dữ liệu đã tải (Binance, nến ngày, đến hết 2026-12-03, không thiếu ngày nào):** BTC và ETH từ 2017-08-17, BNB từ 2017-11-06, XRP từ 2018-05-04, SOL từ 2020-08-11.
 
@@ -69,6 +69,42 @@ Quét lưới nhỏ theo SPEC 6.3, xếp theo Sharpe của danh mục. Tổng c�
 
 **Kết luận v1 (Khoa chốt): "chưa tìm thấy lợi thế đủ tin cậy với các họ chiến lược này trên nến ngày".** Đây là kết quả hợp lệ theo `PROJECT.md` mục 8.
 
+### 2.4 Cập nhật v1.1 (2026-12-05)
+
+**Đã sửa gì.** Làm theo `v1_feedback.md` mục 3.1 đến 3.8. Gemini viết code, Claude review và chạy test.
+- **Tiêu chí mục 10, sửa trước khi chạy Test, có ghi lý do trong `SPEC.md`:**
+  - **Điều kiện 4 (số lệnh)** chuyển sang cả danh mục: tổng ít nhất 30 lệnh. Từng đồng vẫn được báo số lệnh, kèm cờ "mẫu nhỏ".
+  - **Điều kiện 6 (không sụp đổ)** có định nghĩa chính thức: sụp đổ nếu hơn một nửa số bộ tham số lân cận lỗ, hoặc trung vị Sharpe của các lân cận dưới một nửa Sharpe gốc.
+- **Báo cáo mới:**
+  - bảng đóng góp của từng đồng vào lợi nhuận danh mục, kèm danh mục khi bỏ từng đồng ra;
+  - chi phí hòa vốn tách ba trạng thái, có trạng thái "không lời kể cả khi chi phí bằng 0";
+  - Exposure của danh mục tính theo vốn trung bình đang nằm trong thị trường;
+  - PBO in kèm số cấu hình K và cảnh báo khi K nhỏ, cộng thêm PBO gộp 55 cấu hình của cả 3 chiến lược.
+- **Tái lập:**
+  - manifest ghi thêm phiên bản Python và thư viện cùng hash của config;
+  - `validate` cảnh báo khi code chưa commit;
+  - `validate --split test` từ chối chạy khi code chưa commit, trừ khi thêm `--allow-dirty`;
+  - thư mục run không còn ghi đè nhau.
+
+**Chạy lại 3 lần Validation trên commit sạch** (`ae1bed8`, `git_dirty = false`). Lợi nhuận, Sharpe, sụt tối đa, DSR và PBO **khớp chính xác** với số cũ ở mục 2.2. Vậy kết quả v1 tái lập được.
+
+| | Lợi nhuận | Lệnh (danh mục) | Số đồng qua (v1.1) | Kết luận v1.1 | Danh mục khi bỏ đồng tốt nhất | PBO |
+|---|---:|---:|---:|---|---|---:|
+| Buy & hold | −32.6% | — | — | — | −29.9% (bỏ SOL) | — |
+| `sma_cross` | +12.7% | 42 | 2/5 (BTC, SOL) | không qua (cần 3/5) | **−6.5%** (bỏ SOL) | 26% |
+| `donchian` | +31.3% | 32 | 1/5 (SOL) | không qua | **−10.0%** (bỏ SOL) | 86% |
+| `rsi_mr` | −17.9% | 9 | 0/5 | không đủ mẫu (9 < 30) | −31.6% (bỏ BNB) | 40% |
+
+PBO gộp 55 cấu hình: 31%. Đây chỉ là chẩn đoán, không dùng để kết luận.
+
+**Đọc kết quả v1.1:**
+- Dưới tiêu chí mới, `sma_cross` và `donchian` **có kết luận thật** thay vì "không đủ mẫu", và kết luận là **không qua**.
+- **Lãi của danh mục gần như toàn bộ đến từ SOL.** SOL đóng góp +17.9 điểm phần trăm cho `sma_cross` và +39.3 điểm cho `donchian`. Bỏ SOL ra thì cả hai đều lỗ. Tuy vậy, vẫn lỗ ít hơn hẳn buy & hold khi cũng bỏ SOL (−29.9%). Phần giảm rủi ro vẫn còn, nhưng phần "có lãi" là nhờ một đồng.
+- Exposure của danh mục `sma_cross` là 43%, không phải 64% như bảng cũ. Số cũ đếm ngày có ít nhất một đồng được giữ.
+- **Tầng thống kê vẫn là "chưa đủ bằng chứng"** cho cả 3.
+
+**Kết luận v1 giữ nguyên:** chưa tìm thấy lợi thế đủ tin cậy trên nến ngày.
+
 ---
 
 ## 3. Đề xuất bước tiếp theo
@@ -78,8 +114,8 @@ Quét lưới nhỏ theo SPEC 6.3, xếp theo Sharpe của danh mục. Tổng c�
    - hệ số Sharpe $\sqrt{24 \cdot 365}$,
    - hiệu chỉnh nhiều phép thử.
    Phần lớn code v1 dùng lại được: engine, metrics, kiểm chứng.
-2. **Trước v2, sửa ngưỡng số lệnh trong SPEC mục 10** cho hợp với khung thời gian, hoặc đánh giá theo danh mục. Đây là quyết định của Khoa (mục 4).
-3. **v1.1 nếu muốn ở lại nến ngày:** thêm luật OBV + trung bình động và walk-forward chọn lại tham số hằng tháng (SPEC 16). Không kỳ vọng giải quyết được vấn đề cỡ mẫu.
+2. ~~Trước v2, sửa ngưỡng số lệnh trong SPEC mục 10~~ **Đã làm ở v1.1:** điều kiện 4 tính trên danh mục. Với v2, xem lại ngưỡng 30 có còn hợp với nến giờ không.
+3. **Nếu muốn ở lại nến ngày (sau v1.1):** thêm luật OBV + trung bình động và walk-forward chọn lại tham số hằng tháng (SPEC 16). Không kỳ vọng giải quyết được vấn đề cỡ mẫu.
 4. **Không dùng kết quả Validation để chọn lại tham số rồi chạy Test**, vì như vậy tập Validation thành tập Train thứ hai.
 
 ---
@@ -88,11 +124,11 @@ Quét lưới nhỏ theo SPEC 6.3, xếp theo Sharpe của danh mục. Tổng c�
 
 | # | Việc | Ghi chú |
 |---|---|---|
-| 1 | **Có chạy tập Test (M6) cho v1 không** | Chạy được một lần cho mỗi chiến lược (`validate --split test --i-know-test-runs-once`). Với cỡ mẫu hiện tại, gần như chắc chắn ra "không đủ mẫu". Khoa đã chọn coi kết quả Validation là kết quả v1, nên mặc định là **không chạy**. |
-| 2 | **Ngưỡng 30 lệnh mỗi đồng (SPEC mục 10, điều kiện 4)** cho v2 | Giữ nguyên, hạ ngưỡng, hoặc tính theo danh mục. |
+| 1 | **Có chạy tập Test (M6) cho v1 không** | Chạy được một lần cho mỗi chiến lược (`validate --split test --i-know-test-runs-once`). Với tiêu chí v1.1, `sma_cross` và `donchian` có thể cho kết luận thật trên Test, vì tập Test dài khoảng 3 năm nên nhiều lệnh hơn. `rsi_mr` gần như chắc chắn "không đủ mẫu". Code phải ở trạng thái đã commit. Mặc định vẫn là **không chạy** cho đến khi Khoa quyết. |
+| 2 | ~~Ngưỡng 30 lệnh mỗi đồng~~ | **Đã chốt ở v1.1:** tính trên danh mục (hướng B trong `v1_feedback.md`). |
 | 3 | **Có sang v2 (nến 1 giờ) không** | Xem mục 3. |
 | 4 | **Các câu hỏi mở cũ trong SPEC mục 15** | A1–A6, mốc chia Train/Validation/Test, danh sách 5 đồng, ngưỡng 3/5. v1 đang dùng các giá trị mặc định của spec. |
-| 5 | **Phân vai viết code** | `PROJECT.md` mục 6 ghi Khoa tự viết code để học. v1 do Gemini viết, Claude review. Nên cập nhật `PROJECT.md` nếu giữ cách làm này. |
+| 5 | ~~Phân vai viết code~~ | **Đã giải quyết:** `PROJECT.md` mục 6 đã cập nhật (AI viết code, Khoa chạy và quyết định). |
 
 ---
 
@@ -114,3 +150,6 @@ Quét lưới nhỏ theo SPEC 6.3, xếp theo Sharpe của danh mục. Tổng c�
 | 12 | **Gemini hết giờ (10 phút) giữa Phase 3b.** | Code có thể làm dở. | Kiểm tra từng hạng mục, đọc toàn bộ diff, chạy test. Lần này đã đủ, không phải làm lại. | Một lượt không đủ dài thì không tin báo cáo của nó, phải tự kiểm. |
 | 13 | **Tên model của Gemini không thấy trong lệnh chạy.** | Không biết đang dùng model nào. | `agy models` liệt kê model; mặc định là `gemini-4-neon-high`, giữ nguyên. | Ghi lại để lần sau không phải tìm. |
 | 14 | **Tiêu chí 30 lệnh mỗi đồng không khớp với nến ngày.** | Mọi chiến lược trên nến ngày đều ra "không đủ mẫu", bất kể tốt hay dở. | Giữ nguyên spec cho v1 và ghi kết quả là "không đủ mẫu". Đưa vào mục 4 để quyết cho v2. | Đổi tiêu chí sau khi đã thấy kết quả là tự lừa mình. |
+| 15 | **Cách xử lý ở mục 14 quá cứng.** Giữ nguyên tiêu chí thì v1 không bao giờ cho kết luận qua hay không qua. | Mất thông tin: không biết chiến lược có trượt vì lý do khác không. | v1.1 chuyển điều kiện 4 sang danh mục, **trước khi chạy Test**, và ghi lý do cùng ngày đổi vào `SPEC.md`. | Lý do đổi đến từ toán về cỡ mẫu, không phải từ kết quả Test, nên vẫn trung thực. |
+| 16 | **Manifest ghi sai phiên bản code.** Lần chạy Validation đầu tiên chạy trước khi commit code, nên ghi commit cũ và `git_dirty = true`. | Không chứng minh được kết quả đến từ code nào (SPEC mục 11). | Commit trước rồi mới chạy lại. `validate` cảnh báo khi code chưa commit, và Test bị chặn khi code chưa commit. | Kết quả chạy lại trên `ae1bed8` khớp chính xác, nên giờ có bằng chứng tái lập. |
+| 17 | **Báo cáo danh mục che mất việc một đồng gánh cả danh mục.** "Danh mục không sụp đổ" trong khi 3–4/5 đồng sụp đổ. | Đọc nhầm là chiến lược ổn trên nhiều đồng. | Thêm bảng đóng góp từng đồng và danh mục khi bỏ từng đồng ra. | `PAPERS.md`: 5 đồng không phải 5 mẫu độc lập, và có thiên lệch người sống sót. |
