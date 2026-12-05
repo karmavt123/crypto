@@ -1,0 +1,152 @@
+"""Performance and trade metrics computed from daily equity and trades."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+
+import numpy as np
+import pandas as pd
+
+
+def _holding_exposure(n: int, trades: list[dict]) -> float | None:
+    if n == 0:
+        return None
+    if not trades:
+        return 0.0
+
+    by_symbol: dict[str, list[dict]] = defaultdict(list)
+    for trade in trades:
+        by_symbol[str(trade.get("symbol", ""))].append(trade)
+
+    held = np.zeros(n, dtype=bool)
+    for sym_trades in by_symbol.values():
+        open_idx: int | None = None
+        for trade in sym_trades:
+            side = trade.get("side")
+            idx = int(trade["index"])
+            if side == "buy":
+                open_idx = idx
+            elif side == "sell" and open_idx is not None:
+                start = max(0, min(open_idx, n))
+                end = max(0, min(idx, n))
+                if end > start:
+                    held[start:end] = True
+                open_idx = None
+        if open_idx is not None:
+            start = max(0, min(open_idx, n))
+            if n > start:
+                held[start:n] = True
+
+    return float(held.mean())
+
+
+def compute(
+    equity: pd.Series,
+    trades: list[dict],
+    initial: float | None = None,
+) -> dict[str, float | int | None]:
+    """Compute summary metrics from a daily equity Series and trade fill list.
+
+    Any ratio with a zero denominator or zero trades returns None.
+    """
+    n = len(equity)
+    if n == 0:
+        return {
+            "total_return": None,
+            "cagr": None,
+            "max_drawdown": None,
+            "max_drawdown_duration_days": None,
+            "sharpe": None,
+            "sortino": None,
+            "calmar": None,
+            "num_trades": 0,
+            "win_rate": None,
+            "avg_pnl": None,
+            "exposure": None,
+            "total_costs_pct": None,
+        }
+
+    eq = equity.astype("float64")
+    start_val = float(initial) if initial is not None else float(eq.iloc[0])
+    end_val = float(eq.iloc[-1])
+
+    total_return = (end_val / start_val - 1.0) if start_val > 0.0 else None
+
+    if isinstance(eq.index, pd.DatetimeIndex) and n >= 2:
+        days = (eq.index[-1] - eq.index[0]).total_seconds() / 86400.0
+    else:
+        days = float(n - 1)
+    years = days / 365.0
+
+    if years > 0.0 and start_val > 0.0 and end_val > 0.0:
+        cagr: float | None = float((end_val / start_val) ** (1.0 / years) - 1.0)
+    else:
+        cagr = None
+
+    running_max = eq.cummax()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        dd = np.where(running_max > 0.0, eq / running_max - 1.0, 0.0)
+    max_drawdown = float(np.min(dd))
+
+    max_dd_dur = 0
+    cur_dd_dur = 0
+    underwater = eq.to_numpy() < running_max.to_numpy()
+    for is_under in underwater:
+        if is_under:
+            cur_dd_dur += 1
+            if cur_dd_dur > max_dd_dur:
+                max_dd_dur = cur_dd_dur
+        else:
+            cur_dd_dur = 0
+
+    daily_returns = eq.pct_change(fill_method=None).dropna()
+    sharpe: float | None = None
+    sortino: float | None = None
+    if len(daily_returns) >= 2:
+        r = daily_returns.to_numpy(dtype=np.float64)
+        mean_r = float(np.mean(r))
+        std_r = float(np.std(r, ddof=1))
+        if std_r > 0.0 and np.isfinite(std_r):
+            sharpe = float(np.sqrt(365.0) * mean_r / std_r)
+
+        downside = np.minimum(r, 0.0)
+        downside_dev = float(np.sqrt(np.mean(downside * downside)))
+        if downside_dev > 0.0 and np.isfinite(downside_dev):
+            sortino = float(np.sqrt(365.0) * mean_r / downside_dev)
+
+    if cagr is not None and max_drawdown != 0.0:
+        calmar: float | None = float(cagr / abs(max_drawdown))
+    else:
+        calmar = None
+
+    round_trips = [t for t in trades if t.get("side") == "sell"]
+    num_trades = len(round_trips)
+    if num_trades > 0:
+        pnls = [float(t["pnl"]) for t in round_trips]
+        win_rate: float | None = float(sum(1 for p in pnls if p > 0.0) / num_trades)
+        avg_pnl: float | None = float(sum(pnls) / num_trades)
+    else:
+        win_rate = None
+        avg_pnl = None
+
+    exposure = _holding_exposure(n, trades)
+
+    total_costs = sum(
+        float(t.get("fee", 0.0)) + float(t.get("slippage_cost", 0.0)) for t in trades
+    )
+    total_costs_pct = float(total_costs / start_val) if start_val > 0.0 else None
+
+    return {
+        "total_return": total_return,
+        "cagr": cagr,
+        "max_drawdown": max_drawdown,
+        "max_drawdown_duration_days": max_dd_dur,
+        "sharpe": sharpe,
+        "sortino": sortino,
+        "calmar": calmar,
+        "num_trades": num_trades,
+        "win_rate": win_rate,
+        "avg_pnl": avg_pnl,
+        "exposure": exposure,
+        "total_costs_pct": total_costs_pct,
+    }

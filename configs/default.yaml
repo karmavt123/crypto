@@ -1,0 +1,28 @@
+market:
+  symbols: [BTCUSDT, ETHUSDT, BNBUSDT, SOLUSDT, XRPUSDT]
+  interval: 1d
+costs:
+  fee_per_side: 0.001
+  slippage_per_side: 0.0005
+capital:
+  initial_usdt: 1000
+split:
+  train_end: "2021-12-31"
+  validation_end: "2023-12-31"
+strategies:
+  sma_cross: {fast: [5, 10, 20, 30, 50], slow: [50, 100, 150, 200]}
+  donchian: {n_entry: [10, 20, 30, 55], n_exit: [5, 10, 20]}
+  rsi_mr: {period: [7, 14, 21], buy_th: [20, 25, 30], sell_th: [50, 60, 70]}
+validation:
+  seed: 42
+  random_runs: 1000
+  cost_multipliers: [0, 1, 2, 3]
+  param_shift: 0.2
+  circuit_breaker_thresholds: [0.20, 0.30, 0.40]
+  min_round_trips: 30
+  min_coins_pass: 3
+  bootstrap_runs: 2000
+  bootstrap_mean_block: 20
+  pbo_blocks: 16
+  dsr_threshold: 0.95
+
