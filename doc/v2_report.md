@@ -1,6 +1,7 @@
 # v2 Report — Nến 1 giờ
 
-> Ngày: 2026-12-05 · Phạm vi: v2 theo `SPEC.md` mục 8.1.1 và mục 16 (nến 1 giờ, 5 đồng, chỉ backtest) · Code: commit `1f25a89`
+> Ngày: 2026-12-05 · Phạm vi: v2 theo `SPEC.md` mục 8.1.1 và mục 16 (nến 1 giờ, 5 đồng, chỉ backtest) · Code: commit `1f25a89` (v2), `6419157` (v2.1)
+> **Bản v2.1** áp dụng `v2_feedback.md`. Mục 2.1 đến 2.3 giữ số của v2 (lưới cũ) để đối chiếu, đã sửa lời cho đúng mức; kết quả hiện hành nằm ở mục 2.4.
 > Cách làm: Claude lập kế hoạch và review. Gemini (Antigravity CLI `agy`) góp ý kế hoạch và viết code, chia hai phần A và B. Claude đọc lại toàn bộ diff, chạy test và chạy với dữ liệu thật.
 
 ---
@@ -30,7 +31,7 @@
 - **Sổ ghi cấu hình đã thử tách theo khung thời gian**: `runs/trials_1h.jsonl`. Mỗi dòng ghi thêm số lệnh.
 
 **Kiểm thử:**
-- 81 test, tất cả qua.
+- 81 test ở v2; 93 test ở v2.1 (thêm test Holdout, cổng loại bớt, SPA khớp biến động, look-ahead cho `band`), tất cả qua.
 - Chạy lại `sma_cross` và `donchian` của v1 trên nến ngày: kết quả khớp từng số với trước khi đổi code.
 
 **Cách dùng:**
@@ -65,7 +66,7 @@ Tổng cộng 85 cấu hình đã thử: 33 `sma_cross`, 24 `donchian`, 27 `rsi_
 | `donchian` | vào 480h, thoát 168h, band 0.3% | 1.43 | 181 |
 | `rsi_mr` | chu kỳ 72h, mua 30, bán 70 | 0.78 | 20 (vừa đủ ngưỡng) |
 
-Cả hai chiến lược theo xu hướng đều chọn cấu hình có `band`. Các cấu hình tốt nhất đều là chu kỳ dài (khoảng 1 đến 7 tuần), không phải giao dịch ngắn trong ngày.
+Các cấu hình tốt nhất đều là chu kỳ dài, và nằm ở mép lưới (`slow` = 1200, `n_entry` = 480, `n_exit` = 168 đều là giá trị lớn nhất), nên lưới v2 chưa bao quát vùng tốt nhất (v2.1 mở rộng lưới, mục 2.4). Việc chọn ra `band` khác 0 không chứng tỏ `band` có ích: chênh Sharpe giữa các mức `band` chỉ cỡ 0.03, nằm trong nhiễu. Cấu hình v2 tương ứng gần đúng cấu hình v1 tính theo ngày (`sma_cross` 1/50 ngày, `donchian` 20/7 ngày).
 
 ### 2.2 Kiểm chứng trên Validation (2024-01-01 đến 2026-06-30), danh mục 5 đồng, sau phí và trượt giá
 
@@ -87,7 +88,7 @@ Cả hai chiến lược theo xu hướng đều chọn cấu hình có `band`. 
 | Kiểm tra | Kết quả |
 |---|---|
 | Chi phí ×0 / ×1 / ×2 / ×3 | +54.7% / +46.8% / +39.3% / +32.3%. Hòa vốn ở khoảng 8.4 lần chi phí giả định. |
-| Vào lệnh trễ 1 và 2 nến | +57.1%, +60.1% (không xấu đi) |
+| Vào lệnh trễ 1 và 2 nến | +57.1%, +60.1%. Chỉ dời giờ khớp lệnh mà lợi nhuận đổi 10 đến 13 điểm, cỡ một nửa phần hơn B&H: đây là **ngưỡng nhiễu**, không phải bằng chứng bền |
 | Dời điểm bắt đầu 1 giờ và 12 giờ | +46.1%, +46.2% |
 | Đóng góp từng đồng | XRP +29.8 điểm phần trăm, ETH +12.6, BTC +9.6, SOL +2.2, BNB −7.3 |
 | Bỏ đồng tốt nhất (XRP) | +21.3%, so với B&H cũng bỏ XRP là +13.0% |
@@ -95,10 +96,8 @@ Cả hai chiến lược theo xu hướng đều chọn cấu hình có `band`. 
 
 ### 2.3 Đọc kết quả
 
-- **`donchian` trên nến giờ là kết quả tốt nhất từ đầu dự án.** Qua 4/5 đồng, danh mục thỏa điều kiện 1 đến 4, sụt tối đa chỉ bằng một nửa B&H.
-  - Kết quả không dựa vào một đồng: bỏ XRP vẫn hơn B&H.
-  - Không nhạy với giờ thực thi hay mốc cắt.
-  - Vẫn còn lãi khi chi phí tăng gấp 3.
+- **`donchian` (v2) qua mục 10 trên Validation**: 4/5 đồng, danh mục thỏa điều kiện 1 đến 4, sụt tối đa bằng một nửa B&H, bỏ XRP vẫn hơn B&H, còn lãi khi chi phí gấp 3. Nhưng đây **gần như là bản lặp lại kết quả Test của v1** (cùng họ luật, cùng giai đoạn, `donchian` v1 trên Test được +41.7%), nên là một bằng chứng đọc hai lần, không phải bằng chứng mới.
+  - Biến thể lệch giờ thực thi cho lợi nhuận dao động 10 đến 13 điểm; mọi chênh lệch cỡ đó là nhiễu.
 - **Nhưng chưa có bằng chứng thống kê:**
   - DSR 0.10 sau khi tính 85 cấu hình đã thử.
   - Khoảng tin cậy rất rộng.
@@ -108,19 +107,68 @@ Cả hai chiến lược theo xu hướng đều chọn cấu hình có `band`. 
 - `sma_cross`: PBO 70%, tức cấu hình tốt nhất trên Train rất có thể chỉ đẹp nhờ khớp quá mức. Chỉ qua 2/5 đồng.
 - `rsi_mr`: chỉ 7 lệnh. Cấu hình tốt nhất trên Train vừa đủ 20 lệnh, nên trên Validation gần như không giao dịch.
 
-**Kết luận v2 (trên Validation):** `donchian` (480h/168h, band 0.3%) đáng đưa sang Holdout mềm. Chưa có chiến lược nào có bằng chứng thống kê.
+**Kết luận v2 (lưới cũ):** `donchian` (480h/168h, band 0.3%) qua mục 10 trên Validation, chưa có bằng chứng thống kê. Kết luận này đã được thay bằng v2.1 (mục 2.4).
+
+### 2.4 v2.1: lưới mở rộng, ngưỡng chọn 30 lệnh, SPA khớp biến động
+
+**Thay đổi** (theo `v2_feedback.md`, chốt trong SPEC trước khi chạy lại):
+- Lưới mở rộng chỉ trên Train: `slow` thêm 1800, 2400; `n_entry` thêm 720, 960; `n_exit` thêm 336. Tổng số cấu hình đã thử: **136** (57 `sma_cross`, 51 `donchian`, 27 `rsi_mr`, buy & hold).
+- Chọn "tốt nhất" trên Train chỉ trong các cấu hình có ít nhất **30 lệnh** (SPEC 16, v2.1).
+- SPA và Holm so với **buy & hold đã khớp biến động**, nên đo đúng "Sharpe cao hơn B&H".
+- Holdout mềm đóng băng đến **2026-12-04**; khóa ghi ngày, số nến và hash dữ liệu. Holdout dùng cổng loại bớt riêng (SPEC 8.1.2: h1 lãi, h2 sụt không tệ hơn B&H, h3 còn lãi khi chi phí gấp đôi, h4 không đồng nào quá 70% phần lãi).
+- Thêm test look-ahead cho `band > 0` (qua), thử trễ 3 và 6 nến, đếm lệnh khớp trên nến bị lấp.
+
+**Chọn lại trên Train:**
+
+| Chiến lược | Tốt nhất trên Train (v2.1) | Sharpe | Lệnh | So với v2 |
+|---|---|---:|---:|---|
+| `sma_cross` | nhanh 24h, chậm 1200h, band 1% | 1.56 | 175 | không đổi; `slow` 1200 nay nằm giữa lưới |
+| `donchian` | vào 720h, thoát 336h, band 0 | 1.52 | 115 | **đổi** (v2: 480/168/0.3%); `n_exit` 336 lại ở mép lưới |
+| `rsi_mr` | chu kỳ 24h, mua 25, bán 50 | 0.39 | 234 | đổi, vì cấu hình cũ chỉ có 20 lệnh |
+
+Vùng tốt nhất của `donchian` rất phẳng: hơn chục cấu hình có Sharpe từ 1.42 đến 1.52, nên chênh lệch giữa chúng là nhiễu. `n_exit` vẫn ở mép, nhưng mình không mở rộng thêm lần nữa: đuổi theo mép trên một vùng phẳng chỉ làm tăng số cấu hình đã thử.
+
+**Kiểm chứng trên Validation (2024-01-01 đến 2026-06-30), danh mục 5 đồng, sau phí và trượt giá:**
+
+| | Lợi nhuận | Sharpe | Sụt tối đa | Lệnh | Lệnh/năm | Số đồng qua | Kết luận mục 10 | DSR | PBO |
+|---|---:|---:|---:|---:|---:|---|---|---:|---:|
+| Buy & hold | +24.1% | 0.44 | −63.0% | | | | | | |
+| `sma_cross` | +34.4% | 0.51 | −40.6% | 100 | 40 | 2/5 (BTC, ETH) | không qua | 0.09 | 40% |
+| `donchian` | +50.7% | 0.66 | −34.2% | 62 | 25 | 2/5 (ETH, XRP) | **không qua** | 0.15 | 64% |
+| `rsi_mr` | +18.7% | 0.52 | −11.8% | 109 | 44 | 1/5 | không qua | 0.13 | 16% |
+
+- **`donchian` mới không qua**: danh mục thỏa điều kiện 1 đến 4, nhưng chỉ 2/5 đồng qua. BTC và SOL lỗ, BNB không hơn B&H.
+- **Phần lãi dồn vào XRP**: XRP đóng góp +46.5 điểm trên tổng +50.7 (khoảng 81% phần lãi của các đồng có lãi). Nếu đây là Holdout thì đã trượt h4.
+- Độ nhạy: chi phí ×0/×1/×2/×3 cho +55.8% / +50.7% / +45.7% / +40.9%. Trễ 1, 2, 3, 6 nến cho +57.1%, +60.8%, +55.9%, +56.1%. Dời mốc bắt đầu 1h và 12h cho +50.2%, +50.6%. Tham số lệch ±20% không sụp đổ ở danh mục.
+- **SPA khớp biến động:** p = 0.76 trên 126 cấu hình (9 bị loại vì dưới 20 lệnh). Holm không giữ lại cấu hình nào. Nay phép thử có thể bác bỏ, nhưng dữ liệu không đủ để bác bỏ.
+- **Tầng thống kê:** "chưa đủ bằng chứng" cho cả 3. Khoảng tin cậy 95% của chênh lệch Sharpe so với B&H: `donchian` [−0.88, 1.08], `sma_cross` [−0.82, 0.77], `rsi_mr` [−1.24, 1.62].
+
+**So sánh `band`** (cùng chu kỳ, chỉ đổi `band`):
+
+| Chiến lược | band | Sharpe Train | Lệnh Train | Lợi nhuận Val | Sharpe Val | Lệnh Val |
+|---|---:|---:|---:|---:|---:|---:|
+| `sma_cross` 24/1200 | 0 | 1.50 | 283 | +50.9% | 0.63 | 153 |
+| | 0.3% | 1.52 | 238 | +50.7% | 0.63 | 128 |
+| | 1% | 1.56 | 175 | +34.4% | 0.51 | 100 |
+| `donchian` 720/336 | 0 | 1.52 | 115 | +50.7% | 0.66 | 62 |
+| | 0.3% | 1.51 | 110 | +52.9% | 0.68 | 59 |
+| | 1% | 1.49 | 101 | +64.2% | 0.79 | 46 |
+| `donchian` 480/168 | 0 | 1.41 | 192 | +49.1% | 0.68 | 98 |
+| | 0.3% | 1.43 | 181 | +46.8% | 0.66 | 92 |
+| | 1% | 1.42 | 156 | +43.5% | 0.67 | 72 |
+
+`band` không cho lợi ích nhất quán: hướng tốt xấu đổi chiều giữa Train và Validation, chênh Sharpe trên Train chỉ cỡ 0.03. Với các luật chậm này, `band` chủ yếu bớt lệnh chứ không thêm lợi thế. **Không được** chọn lại `band` theo bảng này, vì cột Validation đã bị nhìn.
+
+**Kết luận v2.1:** **không chiến lược nào qua mục 10 trên Validation.** Kết quả "đáng xem xét tiếp" của v2 phụ thuộc vào cách chọn trong một lưới hẹp: khi lưới rộng hơn, cấu hình được chọn đổi và không còn qua. Đây là dấu hiệu kết quả v2 mong manh. Theo SPEC 8.1.1 quy tắc 2, không cấu hình nào đủ điều kiện sang Forward test.
 
 ---
 
 ## 3. Đề xuất bước tiếp theo
 
-1. **Chạy Holdout mềm cho `donchian` (480/168, band 0.3%).** Đây là cấu hình duy nhất qua mục 10 trên Validation.
-   - Theo SPEC 8.1.1, chỉ cấu hình qua cả Validation và Holdout mới được sang Forward test.
-   - Holdout chỉ dài khoảng 5 tháng, nên chỉ dùng để loại bớt, không để khẳng định.
-   - Chạy một lần duy nhất và đã khóa tham số. Mục 4 có câu hỏi cho Khoa.
-2. **Nếu `donchian` qua Holdout:** ghi tiêu chí Forward test vào SPEC trước khi bắt đầu (độ dài tối thiểu, số lệnh tối thiểu, điều kiện qua). Đề xuất trong SPEC là ít nhất 3 tháng.
-3. **Không chỉnh lại tham số dựa trên kết quả Validation ở mục 2.2.** Nếu chỉnh, Validation thành tập Train thứ hai.
-4. **Cân nhắc cho SPA:** SPA đang so lợi suất trung bình, nên luôn thiên về B&H vì B&H dao động mạnh. Nếu muốn kiểm định đúng lợi thế "giảm rủi ro", có thể so trên lợi suất đã chuẩn hóa theo biến động. Phải ghi vào SPEC trước khi dùng, và không dùng cho dữ liệu đã thấy.
+1. **Không chạy Holdout mềm cho v2.** Không cấu hình nào qua Validation, nên dù qua Holdout cũng không được sang Forward test (SPEC 8.1.1 quy tắc 2). Để dành Holdout (đã đóng băng đến 2026-12-04) cho một ý tưởng mới qua được Validation.
+2. **Không quay lại cấu hình v2 cũ (480/168/0.3%)** chỉ vì nó qua Validation. Chọn cấu hình theo Validation biến Validation thành tập Train thứ hai.
+3. **Ghi kết luận v2 là "chưa tìm thấy edge ổn định trên nến giờ với 3 họ luật này"**, giống tinh thần mục 10 của v1.
+4. Bước kế tiếp hợp lý: v3 (nến 15 phút) hoặc v4 (ML với walk-forward) theo SPEC 16. Trước v3 nên đo thời gian chạy `validate` (nay khoảng 6 phút mỗi chiến lược với 136 cấu hình, `v2_feedback.md` mục 3.11).
 
 ---
 
@@ -128,10 +176,9 @@ Cả hai chiến lược theo xu hướng đều chọn cấu hình có `band`. 
 
 | # | Việc | Ghi chú |
 |---|---|---|
-| 1 | **Có chạy Holdout mềm cho `donchian` không** | `validate --strategy donchian --params '{"band":0.003,"n_entry":480,"n_exit":168}' --split holdout --config configs/v2_1h.yaml --i-know-test-runs-once`. Chạy được **một lần**, trên code đã commit. Đề xuất chỉ chạy `donchian`. `sma_cross` và `rsi_mr` đã không qua Validation; chạy thêm chỉ tốn lượt Holdout. |
-| 2 | **Tiêu chí Forward test** | Phải ghi vào SPEC trước khi bắt đầu (SPEC 8.1.1, quy tắc 3). |
-| 3 | **Có đổi cách kiểm định SPA không** (mục 3, ý 4) | Chỉ áp dụng cho dữ liệu chưa thấy. |
-| 4 | **Các câu hỏi mở cũ trong SPEC mục 15** | Vẫn còn từ v1. |
+| 1 | **Chốt không chạy Holdout cho v2** (mục 3 ý 1) | Nếu Khoa vẫn muốn chạy cho `donchian` 720/336 để tham khảo: `validate --strategy donchian --params '{"band":0.0,"n_entry":720,"n_exit":336}' --split holdout --config configs/v2_1h.yaml --i-know-test-runs-once`. Chỉ chạy một lần, và kết quả không mở cửa sang Forward test. |
+| 2 | **Bước tiếp theo: v3 hay v4** | SPEC 16. |
+| 3 | **Các câu hỏi mở cũ trong SPEC mục 15** | Vẫn còn từ v1. |
 
 ---
 
@@ -149,3 +196,8 @@ Cả hai chiến lược theo xu hướng đều chọn cấu hình có `band`. 
 | 8 | **SPA cho p = 1.00 với mọi chiến lược**, trông như lỗi. | Tưởng code sai, hoặc đọc nhầm là "chiến lược tệ". | Kiểm tra tay: lợi suất trung bình theo ngày của B&H cao hơn vì dao động mạnh, nên thống kê bằng 0 là đúng. | SPA đo lợi suất trung bình, không đo rủi ro. Phải đọc kết quả theo đúng thứ nó đo. |
 | 9 | **Gemini hết giờ (10 phút) nếu giao cả v2 một lần.** | Code làm dở. | Chia hai phần (A: hạ tầng, B: kiểm chứng). Claude review và chạy test sau mỗi phần. | Mỗi phần vừa một lượt và review được trọn vẹn. |
 | 10 | **Kết quả v1 có thể bị đổi ngầm** khi sửa code dùng chung. | Kết quả v1 không còn tái lập được. | Mặc định giữ hành vi v1 (`band = 0`, `min_trades_inference = 0`, nến ngày). Chạy lại v1 và so từng số. | Code v2 chạy trên cùng engine với v1, nên phải chứng minh v1 không đổi. |
+| 11 | **Ngưỡng 20 lệnh để lọt cấu hình may** (`rsi_mr` 20 lệnh trên Train, 7 trên Validation). | Chọn đúng loại cấu hình mà bộ lọc định chặn. | v2.1: chọn trên Train cần ít nhất 30 lệnh; suy luận thống kê vẫn loại dưới 20. | Bằng ngưỡng điều kiện 4, chốt trong SPEC trước khi chạy lại. |
+| 12 | **Tham số tốt nhất nằm ở mép lưới.** | Lưới chưa bao quát vùng tối ưu; "chu kỳ X là tốt nhất" không có cơ sở. | Mở rộng lưới chỉ trên Train và chọn lại. Cấu hình `donchian` đổi và không còn qua Validation. | Cho thấy kết quả v2 mong manh. Chỉ mở rộng một lần để không đuổi theo mép trên vùng phẳng. |
+| 13 | **Holdout lấy "đến hết dữ liệu".** | Tải lại dữ liệu là Holdout đổi độ dài; không chứng minh được lượt chạy duy nhất dùng đoạn nào. | `split.holdout_end` cố định; khóa ghi ngày, số nến, hash dữ liệu; từ chối khi dữ liệu chưa phủ hết. | Holdout chỉ chạy một lần nên phải truy vết được. |
+| 14 | **Holdout ngắn không thể đạt 30 lệnh.** | Đốt lượt Holdout duy nhất cho kết quả "không đủ mẫu". | Cổng loại bớt riêng h1 đến h4 (SPEC 8.1.2), chốt trước khi chạy. | Holdout ngắn chỉ để loại bớt; tiêu chí phải viết trước khi thấy kết quả. |
+| 15 | **SPA so lợi suất trung bình thô** luôn nghiêng về B&H biến động mạnh. | p = 1.00 với mọi cấu hình; phép thử không bao giờ bác bỏ được. | So với B&H đã khớp biến động (lợi suất dư trung bình dương khi và chỉ khi Sharpe cao hơn). | Hỏi đúng câu "hơn B&H khi cùng rủi ro". Ghi chú trung thực: đổi sau khi thấy p = 1.00 trên Validation. |
