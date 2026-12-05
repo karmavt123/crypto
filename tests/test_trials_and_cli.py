@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
+import platform
 
 import numpy as np
 import pandas as pd
 import pytest
 import yaml
 
-from crypto_bt import cli, data, trials
+from crypto_bt import cli, data, report, trials
 
 
 def _make_synthetic_ohlcv(start: str, end: str, seed: int) -> pd.DataFrame:
@@ -138,6 +141,7 @@ def test_test_lock_refuses_second_test_run_for_same_strategy(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     cfg_path = _setup_synthetic_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(report, "_git_dirty", lambda: False)
     runs_dir = tmp_path / "runs"
 
     code1 = cli.main(
@@ -282,6 +286,15 @@ def test_run_writes_manifest_fixes_and_updates_ledger(
 
     assert "git_dirty" in manifest
     assert manifest["git_dirty"] is None or isinstance(manifest["git_dirty"], bool)
+    assert manifest["python_version"] == platform.python_version()
+    assert manifest["package_versions"] == {
+        "numpy": np.__version__,
+        "pandas": pd.__version__,
+    }
+    expected_cfg_sha = hashlib.sha256(
+        json.dumps(manifest["config"], sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    assert manifest["config_sha256"] == expected_cfg_sha
     assert manifest["params"] == {"fast": 5, "slow": 20}
     assert manifest["seed"] is None
     assert manifest["configs_tried"] == 1
@@ -375,3 +388,182 @@ def test_sharpe_sort_key_sorts_none_last() -> None:
     ]
     ordered = sorted(items, key=cli._sharpe_sort_key)
     assert [x["name"] for x in ordered] == ["high", "mid", "neg", "none"]
+
+
+def test_run_dir_collision_creates_unique_folders(tmp_path: Path) -> None:
+    idx = pd.date_range("2023-01-01", periods=3, freq="D", tz="UTC", name="open_time")
+    eq = pd.Series([1000.0, 1010.0, 1020.0], index=idx, name="equity")
+    metrics_stub = {
+        "total_return": 0.02,
+        "cagr": 0.0,
+        "max_drawdown": 0.0,
+        "max_drawdown_duration_days": 0,
+        "sharpe": None,
+        "sortino": None,
+        "calmar": None,
+        "num_trades": 0,
+        "win_rate": None,
+        "avg_pnl": None,
+        "exposure": 0.0,
+        "total_costs_pct": 0.0,
+    }
+    data_manifest = {
+        "AAAUSDT": {
+            "path": "data/AAAUSDT_1d.parquet",
+            "sha256": "abc",
+            "first_date": idx[0].isoformat(),
+            "last_date": idx[-1].isoformat(),
+            "split_first_date": idx[0].isoformat(),
+            "split_last_date": idx[-1].isoformat(),
+            "split_rows": 3,
+        }
+    }
+    cfg = {
+        "costs": {"fee_per_side": 0.001, "slippage_per_side": 0.0005},
+        "capital": {"initial_usdt": 1000},
+    }
+    ts = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    runs_dir = tmp_path / "runs"
+
+    dir1 = report.write_run(
+        strategy="buy_hold",
+        split_name="train",
+        config=cfg,
+        symbol_equities={"AAAUSDT": eq},
+        symbol_trades={"AAAUSDT": []},
+        symbol_metrics={"AAAUSDT": metrics_stub},
+        portfolio_equity=eq,
+        portfolio_trades=[],
+        portfolio_metrics=metrics_stub,
+        data_manifest=data_manifest,
+        runs_dir=runs_dir,
+        timestamp=ts,
+    )
+    dir2 = report.write_run(
+        strategy="buy_hold",
+        split_name="train",
+        config=cfg,
+        symbol_equities={"AAAUSDT": eq},
+        symbol_trades={"AAAUSDT": []},
+        symbol_metrics={"AAAUSDT": metrics_stub},
+        portfolio_equity=eq,
+        portfolio_trades=[],
+        portfolio_metrics=metrics_stub,
+        data_manifest=data_manifest,
+        runs_dir=runs_dir,
+        timestamp=ts,
+    )
+    dir3 = report.write_run(
+        strategy="buy_hold",
+        split_name="train",
+        config=cfg,
+        symbol_equities={"AAAUSDT": eq},
+        symbol_trades={"AAAUSDT": []},
+        symbol_metrics={"AAAUSDT": metrics_stub},
+        portfolio_equity=eq,
+        portfolio_trades=[],
+        portfolio_metrics=metrics_stub,
+        data_manifest=data_manifest,
+        runs_dir=runs_dir,
+        timestamp=ts,
+    )
+
+    assert dir1.name == "20260102T030405Z_buy_hold_train"
+    assert dir2.name == "20260102T030405Z_buy_hold_train_2"
+    assert dir3.name == "20260102T030405Z_buy_hold_train_3"
+    for d in (dir1, dir2, dir3):
+        assert (d / "manifest.json").exists()
+        assert (d / "report.md").exists()
+
+
+def test_validate_dirty_git_refuses_test_and_warns_non_test(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg_path = _setup_synthetic_env(tmp_path, monkeypatch)
+    runs_dir = tmp_path / "runs"
+
+    # Dirty repo (True): --split test refused with exit 2 and no lock written
+    monkeypatch.setattr(report, "_git_dirty", lambda: True)
+    code_dirty = cli.main(
+        [
+            "validate",
+            "--strategy",
+            "buy_hold",
+            "--split",
+            "test",
+            "--config",
+            str(cfg_path),
+            "--i-know-test-runs-once",
+        ]
+    )
+    assert code_dirty == 2
+    err_dirty = capsys.readouterr().err
+    assert "--allow-dirty" in err_dirty
+    assert not (runs_dir / "test_lock.json").exists()
+
+    # Unknown git status (None): treated same as dirty for --split test
+    monkeypatch.setattr(report, "_git_dirty", lambda: None)
+    code_none = cli.main(
+        [
+            "validate",
+            "--strategy",
+            "buy_hold",
+            "--split",
+            "test",
+            "--config",
+            str(cfg_path),
+            "--i-know-test-runs-once",
+        ]
+    )
+    assert code_none == 2
+    err_none = capsys.readouterr().err
+    assert "--allow-dirty" in err_none
+    assert not (runs_dir / "test_lock.json").exists()
+
+    # Non-test split when dirty: prints warning to stderr and still succeeds
+    monkeypatch.setattr(report, "_git_dirty", lambda: True)
+    code_train = cli.main(
+        [
+            "validate",
+            "--strategy",
+            "buy_hold",
+            "--split",
+            "train",
+            "--config",
+            str(cfg_path),
+        ]
+    )
+    assert code_train == 0
+    err_train = capsys.readouterr().err
+    assert "warning" in err_train.lower()
+
+
+def test_validate_test_split_allow_dirty_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg_path = _setup_synthetic_env(tmp_path, monkeypatch)
+    runs_dir = tmp_path / "runs"
+    monkeypatch.setattr(report, "_git_dirty", lambda: True)
+
+    code = cli.main(
+        [
+            "validate",
+            "--strategy",
+            "buy_hold",
+            "--split",
+            "test",
+            "--config",
+            str(cfg_path),
+            "--i-know-test-runs-once",
+            "--allow-dirty",
+        ]
+    )
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "warning" in err.lower()
+    lock = json.loads((runs_dir / "test_lock.json").read_text(encoding="utf-8"))
+    assert "buy_hold" in lock

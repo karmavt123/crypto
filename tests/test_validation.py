@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 import yaml
 
-from crypto_bt import cli, data, engine, portfolio, trials, validation
+from crypto_bt import cli, data, engine, metrics, portfolio, report, trials, validation
 
 
 def _count_one_runs(arr: np.ndarray) -> int:
@@ -186,26 +186,128 @@ def test_break_even_multiplier_known_analytical_and_edge_cases() -> None:
     signal = np.array([1, 0, 0, 0], dtype=np.int64)
     fee = 0.001
 
-    m_exact = validation.break_even_multiplier(open_, close, signal, fee=fee, slippage=0.0, initial=1000.0)
+    res_exact = validation.break_even_multiplier(
+        open_, close, signal, fee=fee, slippage=0.0, initial=1000.0
+    )
     expected_m = 1.0 / (11.0 * fee)
-    assert m_exact == pytest.approx(expected_m, rel=1e-12)
+    assert res_exact["status"] == "break_even"
+    assert res_exact["multiplier"] == pytest.approx(expected_m, rel=1e-12)
+    assert res_exact["m_max"] == pytest.approx(0.5 / fee, rel=1e-12)
 
     # With both fee and slippage positive, net return at returned m must be ~0
     slip = 0.0005
-    m_both = validation.break_even_multiplier(open_, close, signal, fee=fee, slippage=slip, initial=1000.0)
+    res_both = validation.break_even_multiplier(
+        open_, close, signal, fee=fee, slippage=slip, initial=1000.0
+    )
+    assert res_both["status"] == "break_even"
+    m_both = res_both["multiplier"]
     assert m_both is not None and m_both > 0.0
+    assert res_both["m_max"] == pytest.approx(0.5 / max(fee, slip), rel=1e-12)
     eq_at_m, _ = engine.run(open_, close, signal, fee=m_both * fee, slippage=m_both * slip, initial=1000.0)
     assert eq_at_m[-1] / 1000.0 - 1.0 == pytest.approx(0.0, abs=1e-12)
 
-    # Losing trade at m=0 -> returns 0.0
+    # State 1: losing trade at m=0 -> unprofitable_at_zero_cost, multiplier=None
     open_loss = np.array([100.0, 100.0, 90.0, 90.0])
     close_loss = np.array([100.0, 100.0, 90.0, 90.0])
-    assert validation.break_even_multiplier(open_loss, close_loss, signal, fee=fee, slippage=slip, initial=1000.0) == 0.0
+    res_loss = validation.break_even_multiplier(
+        open_loss, close_loss, signal, fee=fee, slippage=slip, initial=1000.0
+    )
+    assert res_loss == {
+        "status": "unprofitable_at_zero_cost",
+        "multiplier": None,
+        "m_max": pytest.approx(0.5 / max(fee, slip), rel=1e-12),
+    }
 
-    # Huge gain still positive at m_max -> returns None
+    # State 3a: huge gain still positive at m_max -> above_max, multiplier=None, finite m_max
     open_huge = np.array([100.0, 100.0, 10000.0, 10000.0])
     close_huge = np.array([100.0, 100.0, 10000.0, 10000.0])
-    assert validation.break_even_multiplier(open_huge, close_huge, signal, fee=fee, slippage=slip, initial=1000.0) is None
+    res_huge = validation.break_even_multiplier(
+        open_huge, close_huge, signal, fee=fee, slippage=slip, initial=1000.0
+    )
+    assert res_huge == {
+        "status": "above_max",
+        "multiplier": None,
+        "m_max": pytest.approx(0.5 / max(fee, slip), rel=1e-12),
+    }
+
+    # State 3b: profitable with zero fee and zero slippage -> above_max, m_max=None
+    res_zero_cost = validation.break_even_multiplier(
+        open_, close, signal, fee=0.0, slippage=0.0, initial=1000.0
+    )
+    assert res_zero_cost == {
+        "status": "above_max",
+        "multiplier": None,
+        "m_max": None,
+    }
+
+    # Verify render strings for all states
+    rendered = "\n".join(
+        validation.render_validation_sections(
+            {
+                "symbols": ["A", "B", "C"],
+                "seed": 1,
+                "random_runs": 1,
+                "cost_sensitivity": {},
+                "break_even": {
+                    "per_coin": {
+                        "A": {"status": "unprofitable_at_zero_cost", "multiplier": None, "m_max": 500.0, "cost_per_side": None},
+                        "B": {"status": "above_max", "multiplier": None, "m_max": 500.0, "cost_per_side": None},
+                        "C": {"status": "above_max", "multiplier": None, "m_max": None, "cost_per_side": None},
+                    },
+                    "portfolio": {"status": "break_even", "multiplier": 12.34, "m_max": 500.0, "cost_per_side": 0.01851},
+                },
+                "param_sensitivity": {
+                    "shift": 0.2,
+                    "neighbours": [],
+                    "collapsed_per_coin": {"A": False, "B": False, "C": False},
+                    "collapsed_portfolio": False,
+                },
+                "random_baseline": {
+                    s: {
+                        "n_runs": 1,
+                        "n_valid_sharpe": 0,
+                        "strategy_return": 0.0,
+                        "strategy_sharpe": None,
+                        "median_return": 0.0,
+                        "median_sharpe": None,
+                        "return_percentile": 0.0,
+                        "sharpe_percentile": None,
+                    }
+                    for s in ("A", "B", "C")
+                },
+                "yearly": {"per_coin": {s: [] for s in ("A", "B", "C")}, "portfolio": []},
+                "circuit_breaker": {"per_coin": {s: [] for s in ("A", "B", "C")}, "portfolio": []},
+                "criteria": {
+                    "criteria_version": "v1.1",
+                    "verdict_note": validation.VERDICT_NOTE,
+                    "min_round_trips": 30,
+                    "min_coins_pass": 3,
+                    "coins_passing": 0,
+                    "total_coins": 3,
+                    "verdict": "insufficient sample",
+                    "per_coin": {
+                        s: {
+                            "checks": {"c1": False, "c2": False, "c3": False, "c5": False, "c6": True, "c7": False},
+                            "num_trades": 0,
+                            "low_sample_warning": True,
+                            "status": "fail",
+                            "passed": False,
+                        }
+                        for s in ("A", "B", "C")
+                    },
+                    "portfolio": {
+                        "checks": {"c1": False, "c2": False, "c3": False, "c4": False},
+                        "num_trades": 0,
+                        "passed": False,
+                    },
+                },
+            }
+        )
+    )
+    assert "unprofitable even at zero cost" in rendered
+    assert "above m_max=500x (still profitable)" in rendered
+    assert "still profitable (no costs to scale)" in rendered
+    assert "12.34x" in rendered
 
 
 def test_param_neighbours_generation_and_filtering() -> None:
@@ -243,23 +345,140 @@ def test_collapsed_threshold_cases() -> None:
     base = {"total_return": 0.40, "sharpe": 1.0}
     assert validation.collapsed(base, []) is False
 
-    # Boundary: sharpe == 0.5 * base_sharpe is NOT collapsed
-    assert validation.collapsed(base, [{"total_return": 0.10, "sharpe": 0.5}]) is False
+    # Rule (a): collapsed iff strictly more than half (2 * bad > n) have total_return <= 0 or non-finite
+    # 1 of 4 bad -> False
+    one_of_four_bad = [
+        {"total_return": -0.05, "sharpe": 0.8},
+        {"total_return": 0.20, "sharpe": 0.9},
+        {"total_return": 0.25, "sharpe": 1.0},
+        {"total_return": 0.30, "sharpe": 1.1},
+    ]
+    assert validation.collapsed(base, one_of_four_bad) is False
 
-    # Below 0.5 * base_sharpe -> collapsed
-    assert validation.collapsed(base, [{"total_return": 0.10, "sharpe": 0.49}]) is True
+    # 2 of 4 bad -> False (not strictly more than half: 2 * 2 > 4 is False)
+    two_of_four_bad = [
+        {"total_return": 0.0, "sharpe": 0.8},
+        {"total_return": -0.05, "sharpe": 0.9},
+        {"total_return": 0.25, "sharpe": 1.0},
+        {"total_return": 0.30, "sharpe": 1.1},
+    ]
+    assert validation.collapsed(base, two_of_four_bad) is False
 
-    # None sharpe when base_sharpe > 0 -> collapsed
-    assert validation.collapsed(base, [{"total_return": 0.10, "sharpe": None}]) is True
+    # 3 of 4 bad -> True (2 * 3 > 4 is True)
+    three_of_four_bad = [
+        {"total_return": 0.0, "sharpe": 1.2},
+        {"total_return": -0.05, "sharpe": 1.2},
+        {"total_return": None, "sharpe": 1.2},
+        {"total_return": 0.30, "sharpe": 1.2},
+    ]
+    assert validation.collapsed(base, three_of_four_bad) is True
 
-    # Non-positive total_return -> collapsed even with high sharpe
-    assert validation.collapsed(base, [{"total_return": 0.0, "sharpe": 1.2}]) is True
-    assert validation.collapsed(base, [{"total_return": -0.05, "sharpe": 1.2}]) is True
+    # Rule (b): median over finite neighbour sharpes < 0.5 * base_sharpe
+    # Boundary: median == 0.5 * base_sharpe -> False
+    assert validation.collapsed(
+        base,
+        [
+            {"total_return": 0.10, "sharpe": 0.4},
+            {"total_return": 0.10, "sharpe": 0.6},
+        ],
+    ) is False
 
-    # When base sharpe <= 0, only total_return <= 0 triggers collapse
+    # Median below 0.5 * base_sharpe -> True
+    assert validation.collapsed(
+        base,
+        [
+            {"total_return": 0.10, "sharpe": 0.3},
+            {"total_return": 0.10, "sharpe": 0.49},
+            {"total_return": 0.10, "sharpe": 0.9},
+        ],
+    ) is True
+
+    # None / non-finite sharpes are ignored in the median
+    # Finite sharpes = [0.8] -> median 0.8 >= 0.5 -> False
+    assert validation.collapsed(
+        base,
+        [
+            {"total_return": 0.10, "sharpe": None},
+            {"total_return": 0.10, "sharpe": float("nan")},
+            {"total_return": 0.10, "sharpe": 0.8},
+        ],
+    ) is False
+
+    # Finite sharpes = [0.4, 0.4] -> median 0.4 < 0.5 -> True
+    assert validation.collapsed(
+        base,
+        [
+            {"total_return": 0.10, "sharpe": None},
+            {"total_return": 0.10, "sharpe": 0.4},
+            {"total_return": 0.10, "sharpe": 0.4},
+        ],
+    ) is True
+
+    # No finite neighbour sharpes at all -> rule (b) does not apply -> False
+    assert validation.collapsed(base, [{"total_return": 0.10, "sharpe": None}]) is False
+
+    # When base sharpe <= 0 or non-finite, rule (b) does not apply
     base_neg_sharpe = {"total_return": 0.10, "sharpe": -0.2}
-    assert validation.collapsed(base_neg_sharpe, [{"total_return": 0.05, "sharpe": None}]) is False
+    assert validation.collapsed(base_neg_sharpe, [{"total_return": 0.05, "sharpe": -5.0}]) is False
     assert validation.collapsed(base_neg_sharpe, [{"total_return": 0.0, "sharpe": None}]) is True
+
+
+def test_coin_contribution_and_leave_one_out() -> None:
+    initial = 1000.0
+    idx_full = pd.date_range("2023-01-01", periods=5, freq="D", tz="UTC", name="open_time")
+    idx_late = pd.date_range("2023-01-03", periods=3, freq="D", tz="UTC", name="open_time")
+
+    strat_eqs = {
+        "AAA": pd.Series([1000.0, 1020.0, 1040.0, 1060.0, 1100.0], index=idx_full, name="equity"),
+        "BBB": pd.Series([1000.0, 1100.0, 1200.0, 1300.0, 1600.0], index=idx_full, name="equity"),
+        "CCC": pd.Series([1000.0, 950.0, 900.0], index=idx_late, name="equity"),
+    }
+    bh_eqs = {
+        "AAA": pd.Series([1000.0, 1010.0, 1020.0, 1030.0, 1040.0], index=idx_full, name="equity"),
+        "BBB": pd.Series([1000.0, 1050.0, 1000.0, 1100.0, 1200.0], index=idx_full, name="equity"),
+        "CCC": pd.Series([1000.0, 980.0, 960.0], index=idx_late, name="equity"),
+    }
+
+    cc = validation.coin_contribution(strat_eqs, bh_eqs, initial=initial)
+    assert cc["n_coins"] == 3
+    assert cc["best_coin"] == "BBB"
+    assert cc["per_coin"]["BBB"]["best"] is True
+    assert cc["per_coin"]["AAA"]["best"] is False
+    assert cc["per_coin"]["CCC"]["best"] is False
+
+    # PnL and return_contribution sum to portfolio total_return
+    assert cc["per_coin"]["AAA"]["pnl"] == pytest.approx(100.0)
+    assert cc["per_coin"]["BBB"]["pnl"] == pytest.approx(600.0)
+    assert cc["per_coin"]["CCC"]["pnl"] == pytest.approx(-100.0)
+
+    port_eq = portfolio.combine(strat_eqs, initial=initial)
+    port_m = metrics.compute(port_eq, [], initial=initial * 3)
+    contrib_sum = sum(entry["return_contribution"] for entry in cc["per_coin"].values())
+    assert contrib_sum == pytest.approx(port_m["total_return"], rel=1e-12)
+
+    # Leave-one-out matches portfolio.combine of remaining coins with initial = initial * (n - 1)
+    for drop_sym in ("AAA", "BBB", "CCC"):
+        rem_strat = {s: eq for s, eq in strat_eqs.items() if s != drop_sym}
+        rem_bh = {s: eq for s, eq in bh_eqs.items() if s != drop_sym}
+        exp_strat = metrics.compute(
+            portfolio.combine(rem_strat, initial=initial), [], initial=initial * 2
+        )
+        exp_bh = metrics.compute(
+            portfolio.combine(rem_bh, initial=initial), [], initial=initial * 2
+        )
+        loo = cc["per_coin"][drop_sym]["leave_one_out"]
+        assert loo is not None
+        assert loo["strategy"]["total_return"] == pytest.approx(exp_strat["total_return"], rel=1e-12)
+        assert loo["strategy"]["sharpe"] == pytest.approx(exp_strat["sharpe"], rel=1e-12)
+        assert loo["buy_hold"]["total_return"] == pytest.approx(exp_bh["total_return"], rel=1e-12)
+        assert loo["buy_hold"]["sharpe"] == pytest.approx(exp_bh["sharpe"], rel=1e-12)
+
+    # Single-coin case: leave_one_out is None
+    cc_one = validation.coin_contribution({"AAA": strat_eqs["AAA"]}, {"AAA": bh_eqs["AAA"]}, initial)
+    assert cc_one["best_coin"] == "AAA"
+    assert cc_one["per_coin"]["AAA"]["best"] is True
+    assert cc_one["per_coin"]["AAA"]["return_contribution"] == pytest.approx(0.10, rel=1e-12)
+    assert cc_one["per_coin"]["AAA"]["leave_one_out"] is None
 
 
 def test_yearly_table_anchoring_and_drawdown_reset() -> None:
@@ -367,7 +586,7 @@ def test_circuit_breaker_single_coin_and_portfolio() -> None:
 
 
 def test_criteria_insufficient_sample_and_overall_threshold() -> None:
-    def _good_coin(num_trades: int = 35, return_2x: float = 0.15) -> dict:
+    def _good_coin(num_trades: int = 10, return_2x: float = 0.15) -> dict:
         return {
             "metrics": {
                 "total_return": 0.30,
@@ -388,37 +607,71 @@ def test_criteria_insufficient_sample_and_overall_threshold() -> None:
         "max_drawdown": -0.35,
         "num_trades": 0,
     }
-    port_good = {"total_return": 0.30, "sharpe": 1.2, "calmar": 1.5, "max_drawdown": -0.20}
-    bh_port = {"total_return": 0.25, "sharpe": 0.9, "calmar": 0.8, "max_drawdown": -0.35}
+    port_good = {
+        "total_return": 0.30,
+        "sharpe": 1.2,
+        "calmar": 1.5,
+        "max_drawdown": -0.20,
+        "num_trades": 50,
+    }
+    bh_port = {
+        "total_return": 0.25,
+        "sharpe": 0.9,
+        "calmar": 0.8,
+        "max_drawdown": -0.35,
+        "num_trades": 0,
+    }
     cfg = {"min_round_trips": 30, "min_coins_pass": 3}
 
-    # 3 passing coins, 1 with 29 round trips (insufficient sample), 1 failing 2x costs
-    per_coin = {
-        "C1": _good_coin(num_trades=30),
-        "C2": _good_coin(num_trades=40),
-        "C3": _good_coin(num_trades=50),
-        "C4": _good_coin(num_trades=29),
-        "C5": _good_coin(num_trades=35, return_2x=-0.01),
-    }
-    bh_per_coin = {sym: bh_coin for sym in per_coin}
+    # 5 coins with 10 trades each (portfolio total = 50 >= 30):
+    # portfolio c4 passes, every coin has low_sample_warning=True, per-coin checks have no c4.
+    per_coin_50 = {f"C{i}": _good_coin(num_trades=10) for i in range(1, 6)}
+    bh_per_coin = {sym: bh_coin for sym in per_coin_50}
 
-    res = validation.criteria(per_coin, bh_per_coin, port_good, bh_port, cfg, split_name="validation")
-    assert res["per_coin"]["C4"]["checks"]["c4"] is False
-    assert res["per_coin"]["C4"]["c4_status"] == "insufficient sample"
-    assert res["per_coin"]["C4"]["status"] == "insufficient sample"
-    assert res["per_coin"]["C4"]["passed"] is False
-    assert res["per_coin"]["C5"]["checks"]["c5"] is False
-    assert res["per_coin"]["C5"]["passed"] is False
-    assert res["coins_passing"] == 3
+    res = validation.criteria(
+        per_coin_50, bh_per_coin, port_good, bh_port, cfg, split_name="validation"
+    )
+    assert res["criteria_version"] == "v1.1"
+    for sym in per_coin_50:
+        cr = res["per_coin"][sym]
+        assert set(cr["checks"].keys()) == {"c1", "c2", "c3", "c5", "c6", "c7"}
+        assert cr["num_trades"] == 10
+        assert cr["low_sample_warning"] is True
+        assert cr["passed"] is True
+        assert cr["status"] == "pass"
+    assert res["portfolio"]["checks"] == {"c1": True, "c2": True, "c3": True, "c4": True}
+    assert res["portfolio"]["num_trades"] == 50
+    assert res["portfolio"]["passed"] is True
+    assert res["coins_passing"] == 5
     assert res["worth_further_study"] is True
     assert res["verdict"] == "worth further study"
     assert res["is_final_verdict"] is False
     assert "Test" in res["verdict_note"]
 
-    # Fewer than 3 passing coins -> overall does not pass
-    per_coin_two = dict(per_coin)
-    per_coin_two["C3"] = _good_coin(num_trades=29)
-    res_two = validation.criteria(per_coin_two, bh_per_coin, port_good, bh_port, cfg, split_name="test")
+    # Portfolio with only 20 trades (< 30) -> verdict is "insufficient sample"
+    port_low_trades = dict(port_good, num_trades=20)
+    res_low = validation.criteria(
+        per_coin_50, bh_per_coin, port_low_trades, bh_port, cfg, split_name="validation"
+    )
+    assert res_low["portfolio"]["checks"]["c4"] is False
+    assert res_low["portfolio"]["passed"] is False
+    assert res_low["worth_further_study"] is False
+    assert res_low["verdict"] == "insufficient sample"
+
+    # Portfolio >= 30 trades but fewer than 3 passing coins -> verdict is "does not pass"
+    per_coin_two = {
+        "C1": _good_coin(num_trades=30),
+        "C2": _good_coin(num_trades=10),
+        "C3": _good_coin(num_trades=10, return_2x=-0.01),
+        "C4": _good_coin(num_trades=10, return_2x=-0.01),
+        "C5": _good_coin(num_trades=10, return_2x=-0.01),
+    }
+    res_two = validation.criteria(
+        per_coin_two, bh_per_coin, port_good, bh_port, cfg, split_name="test"
+    )
+    assert res_two["per_coin"]["C1"]["low_sample_warning"] is False
+    assert res_two["per_coin"]["C3"]["checks"]["c5"] is False
+    assert res_two["per_coin"]["C3"]["status"] == "fail"
     assert res_two["coins_passing"] == 2
     assert res_two["worth_further_study"] is False
     assert res_two["verdict"] == "does not pass"
@@ -654,6 +907,7 @@ def test_validate_cli_end_to_end_and_test_lock(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     cfg_path = _setup_synthetic_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(report, "_git_dirty", lambda: False)
     runs_dir = tmp_path / "runs"
 
     code = cli.main(
@@ -690,11 +944,24 @@ def test_validate_cli_end_to_end_and_test_lock(
     assert val_data["split"] == "train"
     assert set(val_data["cost_sensitivity"].keys()) == {"0", "1", "2", "3"}
     assert "per_coin" in val_data["break_even"] and "portfolio" in val_data["break_even"]
+    assert val_data["break_even"]["portfolio"]["status"] in {
+        "unprofitable_at_zero_cost",
+        "break_even",
+        "above_max",
+    }
+    assert "coin_contribution" in val_data
+    cc = val_data["coin_contribution"]
+    assert set(cc["per_coin"].keys()) == {"AAAUSDT", "BBBUSDT"}
+    port_metrics = json.loads((run_dir / "portfolio" / "metrics.json").read_text(encoding="utf-8"))
+    assert sum(v["return_contribution"] for v in cc["per_coin"].values()) == pytest.approx(
+        port_metrics["total_return"], rel=1e-12
+    )
     assert "neighbours" in val_data["param_sensitivity"]
     assert set(val_data["random_baseline"].keys()) == {"AAAUSDT", "BBBUSDT"}
     assert "per_coin" in val_data["yearly"] and "portfolio" in val_data["yearly"]
     assert val_data["circuit_breaker"]["reference_only"] is True
     assert "criteria" in val_data
+    assert val_data["criteria"]["criteria_version"] == "v1.1"
     assert val_data["criteria"]["statistical_tier"] in (
         "statistical evidence",
         "not enough evidence",
@@ -702,7 +969,13 @@ def test_validate_cli_end_to_end_and_test_lock(
 
     stats = val_data["statistics"]
     assert isinstance(stats, dict)
-    assert set(stats.keys()) == {"bootstrap", "deflated_sharpe", "pbo", "statistical_tier"}
+    assert set(stats.keys()) == {
+        "bootstrap",
+        "deflated_sharpe",
+        "pbo",
+        "pbo_pooled",
+        "statistical_tier",
+    }
     assert stats["statistical_tier"] == val_data["criteria"]["statistical_tier"]
     assert stats["bootstrap"]["n_boot"] == 80
     assert stats["deflated_sharpe"]["n_trials"] == 2
@@ -710,12 +983,16 @@ def test_validate_cli_end_to_end_and_test_lock(
     assert stats["pbo"]["diagnostic_only"] is True
     assert stats["pbo"]["n_configs"] == 3
     assert stats["pbo"]["pbo"] is not None
+    assert stats["pbo_pooled"]["diagnostic_only"] is True
+    assert stats["pbo_pooled"]["n_configs"] == 8
+    assert stats["pbo_pooled"]["pbo"] is not None
 
     # report.md includes all required validation and Phase 3b statistical sections
     report_text = (run_dir / "report.md").read_text(encoding="utf-8")
     for heading in (
         "## Cost Sensitivity",
         "## Break-Even Cost",
+        "## Coin Contribution",
         "## Parameter Sensitivity",
         "## Random Baseline",
         "## Yearly Results",
@@ -724,6 +1001,12 @@ def test_validate_cli_end_to_end_and_test_lock(
         "## Statistical Evidence",
     ):
         assert heading in report_text
+    assert report_text.index("## Coin Contribution") < report_text.index("## Parameter Sensitivity")
+    assert "Portfolio-level neighbours collapsed:" in report_text
+    assert "Coins collapsed:" in report_text
+    assert "K=3" in report_text
+    assert "K=8" in report_text
+    assert "< 15" in report_text
     assert "not for choosing a strategy" in report_text.lower()
     assert "only the test split gives the final verdict" in report_text.lower()
     assert "diagnostic only" in report_text.lower()
@@ -830,6 +1113,8 @@ def test_validate_buy_hold_pbo_none_and_analytic_var_sr_fallback(
     stats = val_data["statistics"]
     assert stats["pbo"]["pbo"] is None
     assert stats["pbo"]["note"]
+    assert stats["pbo_pooled"]["pbo"] is None
+    assert stats["pbo_pooled"]["note"]
     assert stats["deflated_sharpe"]["var_sr_source"] == "analytic 1/T"
     assert stats["deflated_sharpe"]["var_sr"] == pytest.approx(
         1.0 / stats["deflated_sharpe"]["T"], rel=1e-12

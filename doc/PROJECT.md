@@ -30,7 +30,7 @@ Cách trả lời: thử trên dữ liệu lịch sử trước, rồi tiến d�
 
 1. **Biết sự thật bằng dữ liệu** thay vì tin quảng cáo "bot đảm bảo có lời".
 2. **Không mất tiền thật để học** những điều dữ liệu cũ đã trả lời được.
-3. **Học thực sự:** dựng backtest, tránh look-ahead bias, đo overfitting. Khoa tự viết code, Claude hướng dẫn và review.
+3. **Học thực sự:** dựng backtest, tránh look-ahead bias, đo overfitting.
 4. **Có sản phẩm tái dùng được** (bộ backtest và khung kiểm chứng) kể cả khi không tìm ra chiến lược nào lời.
 
 ---
@@ -91,7 +91,8 @@ Mỗi giai đoạn phải qua tiêu chí kiểm chứng (xem `SPEC.md`, mục 10
 
 | Việc | Ai làm |
 |---|---|
-| Viết code, chạy backtest | Khoa (Claude hướng dẫn, review, giúp debug) |
+| Viết code | Công cụ AI. Ở v1: Claude lập kế hoạch và review, Gemini viết code |
+| Chạy backtest, đọc kết quả, quyết định bước tiếp | Khoa |
 | Thiết kế spec, kiểm tra logic, chỉ ra lỗi và rủi ro | Claude |
 | Tạo API key, bỏ vào config, bật bot chạy thật | **Khoa** |
 | Đặt lệnh | Bot do Khoa chạy. Claude không giữ tài khoản và không đặt lệnh thay |

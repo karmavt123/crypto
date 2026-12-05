@@ -8,18 +8,42 @@ import numpy as np
 import pandas as pd
 
 
-def _holding_exposure(n: int, trades: list[dict]) -> float | None:
-    if n == 0:
-        return None
-    if not trades:
-        return 0.0
+def _holding_exposure(
+    n: int,
+    trades: list[dict],
+    n_symbols: int | None = None,
+) -> float | None:
+    """Compute time-averaged share of portfolio capital invested.
+
+    Builds a per-symbol held-day mask and returns the sum of held days across
+    all symbols divided by ``n * denom``, where ``denom`` is ``n_symbols`` if
+    provided or the number of distinct symbols present in ``trades`` (1 for a
+    single-coin call). Days before a coin's listing count as not invested, so
+    for a multi-symbol portfolio this need not equal the mean of per-coin
+    exposures on splits where a coin starts late.
+    """
+    if n_symbols is not None and n_symbols <= 0:
+        raise ValueError("n_symbols must be positive")
 
     by_symbol: dict[str, list[dict]] = defaultdict(list)
     for trade in trades:
         by_symbol[str(trade.get("symbol", ""))].append(trade)
 
-    held = np.zeros(n, dtype=bool)
+    n_seen = len(by_symbol)
+    if n_symbols is not None and n_symbols < n_seen:
+        raise ValueError(
+            f"n_symbols ({n_symbols}) cannot be less than symbols seen in trades ({n_seen})"
+        )
+
+    if n == 0:
+        return None
+    if not trades:
+        return 0.0
+
+    denom = n_symbols if n_symbols is not None else n_seen
+    total_held_days = 0
     for sym_trades in by_symbol.values():
+        held = np.zeros(n, dtype=bool)
         open_idx: int | None = None
         for trade in sym_trades:
             side = trade.get("side")
@@ -36,20 +60,28 @@ def _holding_exposure(n: int, trades: list[dict]) -> float | None:
             start = max(0, min(open_idx, n))
             if n > start:
                 held[start:n] = True
+        total_held_days += int(held.sum())
 
-    return float(held.mean())
+    return float(total_held_days / (n * denom))
 
 
 def compute(
     equity: pd.Series,
     trades: list[dict],
     initial: float | None = None,
+    n_symbols: int | None = None,
 ) -> dict[str, float | int | None]:
     """Compute summary metrics from a daily equity Series and trade fill list.
 
     Any ratio with a zero denominator or zero trades returns None.
+    When ``n_symbols`` is given (e.g. for a multi-coin portfolio), ``exposure``
+    is the time-averaged share of portfolio capital invested across all
+    ``n_symbols`` accounts; days before a coin's listing count as not invested,
+    so it need not equal the mean of per-coin exposures on splits where a coin
+    starts late.
     """
     n = len(equity)
+    exposure = _holding_exposure(n, trades, n_symbols=n_symbols)
     if n == 0:
         return {
             "total_return": None,
@@ -62,7 +94,7 @@ def compute(
             "num_trades": 0,
             "win_rate": None,
             "avg_pnl": None,
-            "exposure": None,
+            "exposure": exposure,
             "total_costs_pct": None,
         }
 
@@ -128,8 +160,6 @@ def compute(
     else:
         win_rate = None
         avg_pnl = None
-
-    exposure = _holding_exposure(n, trades)
 
     total_costs = sum(
         float(t.get("fee", 0.0)) + float(t.get("slippage_cost", 0.0)) for t in trades

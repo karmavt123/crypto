@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from crypto_bt import engine, trials
+from crypto_bt import engine, metrics, portfolio, trials
 from crypto_bt.strategies import STRATEGIES
 
 EULER_GAMMA = 0.5772156649
@@ -218,30 +218,45 @@ def break_even_multiplier_from_fn(
     fee: float,
     slippage: float,
     n_iter: int = 60,
-) -> float | None:
+) -> dict[str, Any]:
     """Bisect cost multiplier m on (m*fee, m*slippage) where return_fn(m) == 0.
 
-    Upper bound is m_max = 0.5 / max(fee, slippage).
-    Returns 0.0 if return at m=0 <= 0; returns None if return at m_max > 0
-    (or if both fee and slippage are 0 while return > 0).
+    Upper bound is ``m_max = 0.5 / max(fee, slippage)`` (or ``None`` if both
+    fee and slippage are 0). Returns a dict with keys:
+      - ``status``: ``"unprofitable_at_zero_cost"`` | ``"break_even"`` | ``"above_max"``
+      - ``multiplier``: float for ``"break_even"``, else ``None``
+      - ``m_max``: float upper bound, or ``None`` when there are no costs to scale
     """
     fee_f = float(fee)
     slip_f = float(slippage)
     if fee_f < 0.0 or slip_f < 0.0:
         raise ValueError("fee and slippage must be non-negative")
 
+    max_cost = max(fee_f, slip_f)
+    m_max: float | None = (0.5 / max_cost) if max_cost > 0.0 else None
+
     ret_0 = float(return_fn(0.0))
     if not math.isfinite(ret_0) or ret_0 <= 0.0:
-        return 0.0
+        return {
+            "status": "unprofitable_at_zero_cost",
+            "multiplier": None,
+            "m_max": m_max,
+        }
 
-    max_cost = max(fee_f, slip_f)
-    if max_cost <= 0.0:
-        return None
+    if m_max is None:
+        return {
+            "status": "above_max",
+            "multiplier": None,
+            "m_max": None,
+        }
 
-    m_max = 0.5 / max_cost
     ret_hi = float(return_fn(m_max))
     if math.isfinite(ret_hi) and ret_hi > 0.0:
-        return None
+        return {
+            "status": "above_max",
+            "multiplier": None,
+            "m_max": m_max,
+        }
 
     lo = 0.0
     hi = m_max
@@ -251,7 +266,11 @@ def break_even_multiplier_from_fn(
             lo = mid
         else:
             hi = mid
-    return float(0.5 * (lo + hi))
+    return {
+        "status": "break_even",
+        "multiplier": float(0.5 * (lo + hi)),
+        "m_max": m_max,
+    }
 
 
 def break_even_multiplier(
@@ -261,7 +280,7 @@ def break_even_multiplier(
     fee: float,
     slippage: float,
     initial: float,
-) -> float | None:
+) -> dict[str, Any]:
     """Bisect cost multiplier m so single-asset net total return equals 0 (60 iterations)."""
     open_arr = np.asarray(open_, dtype=np.float64)
     close_arr = np.asarray(close, dtype=np.float64)
@@ -343,28 +362,123 @@ def collapsed(
     base_metrics: dict[str, Any],
     neighbour_metrics_list: list[dict[str, Any]],
 ) -> bool:
-    """Return True if any parameter neighbour collapses relative to base_metrics.
+    """Return True if parameter neighbours collapse relative to base_metrics.
 
-    Working definition (SPEC does not define 'collapse'):
-    True if any neighbour has total_return <= 0, OR (base sharpe > 0 and neighbour
-    sharpe is None or < 0.5 * base sharpe). Empty neighbour list -> False.
+    Definition (SPEC section 10 v1.1):
+    Empty neighbour list -> False. Otherwise collapsed if either:
+      (a) strictly more than half of neighbours (``2 * bad > n``) have
+          ``total_return <= 0`` or non-finite; OR
+      (b) ``base_metrics["sharpe"]`` is finite and ``> 0``, and the median of
+          the finite neighbour sharpes is ``< 0.5 * base_sharpe`` (if there are
+          no finite neighbour sharpes, rule (b) does not apply).
     """
     if not neighbour_metrics_list:
         return False
 
-    base_sharpe = base_metrics.get("sharpe")
-    base_sharpe_pos = _is_finite_num(base_sharpe) and float(base_sharpe) > 0.0
+    n = len(neighbour_metrics_list)
+    bad = sum(
+        1
+        for nm in neighbour_metrics_list
+        if not _is_finite_num(nm.get("total_return")) or float(nm["total_return"]) <= 0.0
+    )
+    if 2 * bad > n:
+        return True
 
-    for nm in neighbour_metrics_list:
-        tr = nm.get("total_return")
-        if not _is_finite_num(tr) or float(tr) <= 0.0:
+    base_sharpe = base_metrics.get("sharpe")
+    if _is_finite_num(base_sharpe) and float(base_sharpe) > 0.0:
+        finite_sharpes = [
+            float(nm["sharpe"])
+            for nm in neighbour_metrics_list
+            if _is_finite_num(nm.get("sharpe"))
+        ]
+        if finite_sharpes and float(np.median(finite_sharpes)) < 0.5 * float(base_sharpe):
             return True
-        if base_sharpe_pos:
-            ns = nm.get("sharpe")
-            if not _is_finite_num(ns) or float(ns) < 0.5 * float(base_sharpe):
-                return True
 
     return False
+
+
+def coin_contribution(
+    symbol_equities: dict[str, pd.Series],
+    bh_symbol_equities: dict[str, pd.Series],
+    initial: float,
+) -> dict[str, Any]:
+    """Compute per-coin PnL, return contribution, and leave-one-out metrics.
+
+    For each coin:
+      - ``pnl`` = final equity - ``initial``
+      - ``return_contribution`` = ``pnl / (initial * n_coins)`` (fraction on the
+        same scale as ``total_return``; sums across coins to portfolio total return)
+      - ``best`` = True for the coin with the largest strategy ``pnl``
+      - ``leave_one_out`` (computed only when ``n_coins >= 2``, else ``None``):
+        combined portfolio ``total_return`` and ``sharpe`` without that coin, for
+        both strategy and buy & hold (with ``initial = initial * (n_coins - 1)``).
+    """
+    symbols = list(symbol_equities.keys())
+    n_coins = len(symbols)
+    init_val = float(initial)
+    if n_coins == 0 or init_val <= 0.0:
+        return {
+            "per_coin": {},
+            "best_coin": None,
+            "n_coins": n_coins,
+        }
+
+    port_initial = init_val * n_coins
+    pnls: dict[str, float] = {}
+    for sym in symbols:
+        eq = symbol_equities[sym]
+        final_eq = float(eq.iloc[-1]) if not eq.empty else init_val
+        pnls[sym] = final_eq - init_val
+
+    best_sym = max(symbols, key=lambda s: pnls[s])
+
+    per_coin: dict[str, dict[str, Any]] = {}
+    for sym in symbols:
+        pnl = pnls[sym]
+        ret_contrib = float(pnl / port_initial)
+
+        loo: dict[str, dict[str, float | None]] | None = None
+        if n_coins >= 2:
+            loo_initial = init_val * (n_coins - 1)
+            other_strat = {s: symbol_equities[s] for s in symbols if s != sym}
+            loo_strat_eq = portfolio.combine(other_strat, initial=init_val)
+            loo_strat_m = metrics.compute(loo_strat_eq, [], initial=loo_initial)
+
+            other_bh = {
+                s: bh_symbol_equities[s]
+                for s in symbols
+                if s != sym and s in bh_symbol_equities
+            }
+            if other_bh:
+                loo_bh_eq = portfolio.combine(other_bh, initial=init_val)
+                loo_bh_m = metrics.compute(loo_bh_eq, [], initial=init_val * len(other_bh))
+                loo_bh = {
+                    "total_return": loo_bh_m["total_return"],
+                    "sharpe": loo_bh_m["sharpe"],
+                }
+            else:
+                loo_bh = {"total_return": None, "sharpe": None}
+
+            loo = {
+                "strategy": {
+                    "total_return": loo_strat_m["total_return"],
+                    "sharpe": loo_strat_m["sharpe"],
+                },
+                "buy_hold": loo_bh,
+            }
+
+        per_coin[sym] = {
+            "pnl": float(pnl),
+            "return_contribution": ret_contrib,
+            "best": sym == best_sym,
+            "leave_one_out": loo,
+        }
+
+    return {
+        "per_coin": per_coin,
+        "best_coin": best_sym,
+        "n_coins": n_coins,
+    }
 
 
 def yearly_table(
@@ -651,7 +765,12 @@ def criteria(
     split_name: str | None = None,
     statistics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate Spec Section 10 pass criteria per coin and overall.
+    """Evaluate Spec Section 10 v1.1 pass criteria per coin and overall.
+
+    Per-coin checks are c1, c2, c3, c5, c6, c7 (with ``num_trades`` and
+    ``low_sample_warning`` reported alongside). Portfolio checks are
+    c1, c2, c3, c4 where c4 requires portfolio ``num_trades >= min_round_trips``.
+    If portfolio c4 fails, the overall verdict is ``"insufficient sample"``.
 
     Each ``per_coin[sym]`` entry contains:
       - ``metrics`` (or metric fields directly): base x1 metrics dict
@@ -673,8 +792,7 @@ def criteria(
 
         nt = m.get("num_trades")
         num_trades = int(nt) if nt is not None else 0
-        c4 = num_trades >= min_round_trips
-        c4_status = "pass" if c4 else "insufficient sample"
+        low_sample_warning = num_trades < min_round_trips
 
         if "return_2x" in entry:
             ret_2x = entry["return_2x"]
@@ -703,34 +821,36 @@ def criteria(
             "c1": c1,
             "c2": c2,
             "c3": c3,
-            "c4": c4,
             "c5": c5,
             "c6": c6,
             "c7": c7,
         }
         passed = all(checks.values())
-        if not c4:
-            status = "insufficient sample"
-        elif passed:
-            status = "pass"
-        else:
-            status = "fail"
+        status = "pass" if passed else "fail"
 
         coin_results[sym] = {
             "checks": checks,
-            "c4_status": c4_status,
             "num_trades": num_trades,
+            "low_sample_warning": low_sample_warning,
             "status": status,
             "passed": passed,
         }
 
     port_c1, port_c2, port_c3 = _check_c1_c3(portfolio, bh_portfolio)
-    port_passed = port_c1 and port_c2 and port_c3
+    port_nt = portfolio.get("num_trades")
+    port_num_trades = int(port_nt) if port_nt is not None else 0
+    port_c4 = port_num_trades >= min_round_trips
+    port_passed = port_c1 and port_c2 and port_c3 and port_c4
 
     coins_passing = sum(1 for r in coin_results.values() if r["passed"])
     total_coins = len(coin_results)
     worth_further_study = (coins_passing >= min_coins_pass) and port_passed
-    verdict = "worth further study" if worth_further_study else "does not pass"
+    if not port_c4:
+        verdict = "insufficient sample"
+    elif worth_further_study:
+        verdict = "worth further study"
+    else:
+        verdict = "does not pass"
 
     if isinstance(statistics, dict) and statistics.get("statistical_tier") is not None:
         stat_tier = str(statistics["statistical_tier"])
@@ -744,9 +864,11 @@ def criteria(
         stat_tier = "not enough evidence"
 
     return {
+        "criteria_version": "v1.1",
         "per_coin": coin_results,
         "portfolio": {
-            "checks": {"c1": port_c1, "c2": port_c2, "c3": port_c3},
+            "checks": {"c1": port_c1, "c2": port_c2, "c3": port_c3, "c4": port_c4},
+            "num_trades": port_num_trades,
             "passed": port_passed,
         },
         "coins_passing": coins_passing,
@@ -1178,6 +1300,38 @@ def compute_statistical_tier(
     return "statistical evidence" if has_evidence else "not enough evidence"
 
 
+def _build_pbo_result(
+    returns_matrix: np.ndarray | None,
+    n_blocks: int,
+    note: str | None,
+    default_note: str,
+) -> dict[str, Any]:
+    if returns_matrix is not None:
+        pbo_core = pbo_cscv(returns_matrix, n_blocks=n_blocks)
+        resolved_note = note
+        if pbo_core["pbo"] is None and resolved_note is None:
+            if pbo_core["n_configs"] < 2:
+                resolved_note = "Fewer than 2 valid grid configurations for PBO."
+            else:
+                resolved_note = (
+                    "Insufficient return rows in trainval split for the configured PBO blocks."
+                )
+        return {
+            **pbo_core,
+            "diagnostic_only": True,
+            "note": resolved_note,
+        }
+    return {
+        "pbo": None,
+        "n_splits": 0,
+        "n_configs": 0,
+        "n_blocks": n_blocks,
+        "median_logit": None,
+        "diagnostic_only": True,
+        "note": note or default_note,
+    }
+
+
 def statistics_section(
     base_res: dict[str, Any],
     bh_res: dict[str, Any],
@@ -1185,10 +1339,12 @@ def statistics_section(
     ledger_entries: list[dict[str, Any]] | None = None,
     pbo_returns_matrix: np.ndarray | None = None,
     pbo_note: str | None = None,
+    pbo_pooled_returns_matrix: np.ndarray | None = None,
+    pbo_pooled_note: str | None = None,
     cfg: dict[str, Any] | None = None,
     rng: Any = None,
 ) -> dict[str, Any]:
-    """Compute Phase 3b statistics (bootstrap CIs, DSR, PBO, statistical tier) on portfolio returns."""
+    """Compute Phase 3b statistics (bootstrap CIs, DSR, PBO, pooled PBO, statistical tier)."""
     val_cfg = {
         **DEFAULT_VALIDATION_CFG,
         **(cfg.get("validation", cfg) if isinstance(cfg, dict) else {}),
@@ -1234,29 +1390,18 @@ def statistics_section(
     dsr_res["ledger_train_count"] = int(ledger_count)
     dsr_res["threshold"] = dsr_threshold
 
-    if pbo_returns_matrix is not None:
-        pbo_core = pbo_cscv(pbo_returns_matrix, n_blocks=pbo_blocks)
-        note = pbo_note
-        if pbo_core["pbo"] is None and note is None:
-            if pbo_core["n_configs"] < 2:
-                note = "Fewer than 2 valid grid configurations for PBO."
-            else:
-                note = "Insufficient return rows in trainval split for the configured PBO blocks."
-        pbo_res: dict[str, Any] = {
-            **pbo_core,
-            "diagnostic_only": True,
-            "note": note,
-        }
-    else:
-        pbo_res = {
-            "pbo": None,
-            "n_splits": 0,
-            "n_configs": 0,
-            "n_blocks": pbo_blocks,
-            "median_logit": None,
-            "diagnostic_only": True,
-            "note": pbo_note or "Not applicable (buy_hold or no parameter grid configured).",
-        }
+    pbo_res = _build_pbo_result(
+        pbo_returns_matrix,
+        n_blocks=pbo_blocks,
+        note=pbo_note,
+        default_note="Not applicable (buy_hold or no parameter grid configured).",
+    )
+    pbo_pooled_res = _build_pbo_result(
+        pbo_pooled_returns_matrix,
+        n_blocks=pbo_blocks,
+        note=pbo_pooled_note,
+        default_note="Not applicable (buy_hold or no parameter grids configured).",
+    )
 
     stat_tier = compute_statistical_tier(boot_res, dsr_res, dsr_threshold=dsr_threshold)
 
@@ -1264,6 +1409,7 @@ def statistics_section(
         "bootstrap": boot_res,
         "deflated_sharpe": dsr_res,
         "pbo": pbo_res,
+        "pbo_pooled": pbo_pooled_res,
         "statistical_tier": stat_tier,
     }
 
@@ -1322,24 +1468,84 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
         ("**portfolio**", be["portfolio"])
     ]
     for label, entry in be_rows:
-        m_val = entry["multiplier"]
-        if m_val is None:
+        status = entry.get("status")
+        if status == "unprofitable_at_zero_cost":
+            m_str = "unprofitable even at zero cost"
+            c_str = "N/A"
+        elif status == "above_max":
             m_max = entry.get("m_max")
-            m_str = f"> {_fmt_num(m_max, 1)}x" if _is_finite_num(m_max) else "N/A"
-            c_str = "Above max tested"
+            if _is_finite_num(m_max):
+                m_str = f"above m_max={float(m_max):.0f}x (still profitable)"
+            else:
+                m_str = "still profitable (no costs to scale)"
+            c_str = "N/A"
+        elif status == "break_even":
+            m_str = f"{_fmt_num(entry.get('multiplier'), 2)}x"
+            c_str = _fmt_pct(entry.get("cost_per_side"))
         else:
-            m_str = f"{_fmt_num(m_val, 2)}x"
-            c_str = _fmt_pct(entry["cost_per_side"])
+            m_val = entry.get("multiplier")
+            m_str = f"{_fmt_num(m_val, 2)}x" if _is_finite_num(m_val) else "N/A"
+            c_str = _fmt_pct(entry.get("cost_per_side"))
         lines.append(f"| {label} | {m_str} | {c_str} |")
     sections.append("\n".join(lines))
 
-    # 3. Parameter sensitivity
+    # 3. Coin contribution & leave-one-out
+    cc = validation_data.get("coin_contribution")
+    if isinstance(cc, dict) and cc.get("per_coin"):
+        cc_per_coin = cc["per_coin"]
+        lines = [
+            "## Coin Contribution",
+            "",
+            "| Symbol | PnL (USDT) | Return Contribution | LOO Strategy Ret (Sharpe) | LOO B&H Ret (Sharpe) |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        for sym in symbols:
+            if sym not in cc_per_coin:
+                continue
+            entry = cc_per_coin[sym]
+            sym_label = f"**{sym} (best)**" if entry.get("best") else sym
+            loo = entry.get("leave_one_out")
+            if isinstance(loo, dict):
+                loo_s = loo.get("strategy") or {}
+                loo_b = loo.get("buy_hold") or {}
+                loo_s_str = (
+                    f"{_fmt_pct(loo_s.get('total_return'))} ({_fmt_num(loo_s.get('sharpe'))})"
+                )
+                loo_b_str = (
+                    f"{_fmt_pct(loo_b.get('total_return'))} ({_fmt_num(loo_b.get('sharpe'))})"
+                )
+            else:
+                loo_s_str = "N/A"
+                loo_b_str = "N/A"
+            lines.append(
+                f"| {sym_label} | {_fmt_num(entry.get('pnl'))} | "
+                f"{_fmt_pct(entry.get('return_contribution'))} | "
+                f"{loo_s_str} | {loo_b_str} |"
+            )
+        best_coin = cc.get("best_coin")
+        if best_coin and best_coin in cc_per_coin:
+            best_loo = cc_per_coin[best_coin].get("leave_one_out")
+            if isinstance(best_loo, dict):
+                bs = best_loo.get("strategy") or {}
+                bb = best_loo.get("buy_hold") or {}
+                lines.append("")
+                lines.append(
+                    f"- **Best coin (largest strategy PnL):** `{best_coin}` — "
+                    f"Portfolio without `{best_coin}`: "
+                    f"Strategy {_fmt_pct(bs.get('total_return'))} (Sharpe {_fmt_num(bs.get('sharpe'))}); "
+                    f"B&H {_fmt_pct(bb.get('total_return'))} (Sharpe {_fmt_num(bb.get('sharpe'))})"
+                )
+        sections.append("\n".join(lines))
+
+    # 4. Parameter sensitivity
     ps = validation_data["param_sensitivity"]
+    coins_collapsed = sum(1 for sym in symbols if ps["collapsed_per_coin"].get(sym))
     lines = [
         "## Parameter Sensitivity",
         "",
         f"- **Shift:** ±{ps['shift'] * 100.0:.0f}%",
-        f"- **Portfolio collapsed:** {'YES' if ps['collapsed_portfolio'] else 'NO'}",
+        f"- **Portfolio-level neighbours collapsed:** {'YES' if ps['collapsed_portfolio'] else 'NO'}",
+        f"- **Coins collapsed:** {coins_collapsed}/{len(symbols)}",
     ]
     if not ps["neighbours"]:
         lines.append("- No valid numeric parameter neighbours to evaluate.")
@@ -1436,38 +1642,47 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
             )
     sections.append("\n".join(lines))
 
-    # 7. Spec section 10 criteria
+    # 8. Spec section 10 criteria
     crit = validation_data["criteria"]
+    crit_ver = crit.get("criteria_version")
+    ver_suffix = f" ({crit_ver})" if crit_ver else ""
     lines = [
         "## Spec Section 10 Criteria",
         "",
-        f"> **Note:** {crit['verdict_note']}",
+        f"> **Note{ver_suffix}:** {crit['verdict_note']}",
         "",
-        "| Symbol | c1 (Ret>0) | c2 (Sharpe/Calmar>B&H) | c3 (MDD>=B&H) | c4 (Trades>="
-        f"{crit['min_round_trips']}) | c5 (2x Ret>0) | c6 (Not Collapsed) | c7 (>=Random Med) | Status |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Symbol | c1 (Ret>0) | c2 (Sharpe/Calmar>B&H) | c3 (MDD>=B&H) | c5 (2x Ret>0) | c6 (Not Collapsed) | c7 (>=Random Med) | Trades | Status |",
+        "|---|---|---|---|---|---|---|---:|---|",
     ]
     for sym in symbols:
         cr = crit["per_coin"][sym]
         chk = cr["checks"]
-        c4_cell = (
-            f"PASS ({cr['num_trades']})"
-            if chk["c4"]
-            else f"insufficient sample ({cr['num_trades']})"
+        trades_cell = (
+            f"{cr['num_trades']} (low sample)"
+            if cr.get("low_sample_warning")
+            else f"{cr['num_trades']}"
         )
         lines.append(
             f"| {sym} | {_fmt_bool(chk['c1'])} | {_fmt_bool(chk['c2'])} | "
-            f"{_fmt_bool(chk['c3'])} | {c4_cell} | {_fmt_bool(chk['c5'])} | "
-            f"{_fmt_bool(chk['c6'])} | {_fmt_bool(chk['c7'])} | **{cr['status']}** |"
+            f"{_fmt_bool(chk['c3'])} | {_fmt_bool(chk['c5'])} | "
+            f"{_fmt_bool(chk['c6'])} | {_fmt_bool(chk['c7'])} | "
+            f"{trades_cell} | **{cr['status']}** |"
         )
     p_chk = crit["portfolio"]["checks"]
+    p_trades = crit["portfolio"].get("num_trades", 0)
+    p_c4_cell = (
+        f"PASS ({p_trades})"
+        if p_chk["c4"]
+        else f"insufficient sample ({p_trades} < {crit['min_round_trips']})"
+    )
     lines.extend(
         [
             "",
-            f"- **Portfolio checks (c1-c3 vs B&H):** "
+            f"- **Portfolio checks (c1-c3 vs B&H, c4 Trades>={crit['min_round_trips']}):** "
             f"c1={_fmt_bool(p_chk['c1'])}, c2={_fmt_bool(p_chk['c2'])}, "
-            f"c3={_fmt_bool(p_chk['c3'])} -> **{'PASS' if crit['portfolio']['passed'] else 'FAIL'}**",
-            f"- **Coins passing:** {crit['coins_passing']} / {crit['total_coins']} "
+            f"c3={_fmt_bool(p_chk['c3'])}, c4={p_c4_cell} -> "
+            f"**{'PASS' if crit['portfolio']['passed'] else 'FAIL'}**",
+            f"- **Coins passing (c1, c2, c3, c5, c6, c7):** {crit['coins_passing']} / {crit['total_coins']} "
             f"(minimum required: {crit['min_coins_pass']})",
             f"- **Overall verdict:** **{crit['verdict']}**",
         ]
@@ -1479,12 +1694,13 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
         )
     sections.append("\n".join(lines))
 
-    # 8. Statistical evidence (Phase 3b)
+    # 9. Statistical evidence (Phase 3b)
     stats = validation_data.get("statistics")
     if isinstance(stats, dict):
         boot = stats["bootstrap"]
         dsr = stats["deflated_sharpe"]
         pbo = stats["pbo"]
+        pbo_pooled = stats.get("pbo_pooled")
         stat_tier = stats["statistical_tier"]
         dsr_thresh = dsr.get("threshold", DEFAULT_VALIDATION_CFG["dsr_threshold"])
 
@@ -1531,20 +1747,54 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
             "",
             "### Probability of Backtest Overfitting (PBO / CSCV — Diagnostic Only)",
             "",
-            "> **Diagnostic only** — computed on the strategy parameter grid over the continuous train+validation split "
+            "> **Diagnostic only** — computed over the continuous train+validation split "
             "(CSCV); not used in the Section 10 verdict or as an optimization objective (SPEC 8.3; common reference threshold is 5%).",
             "",
+            "#### Per-Strategy PBO (Active Strategy Grid)",
+            "",
         ]
+        k_strat = int(pbo.get("n_configs", 0))
         if pbo.get("pbo") is not None:
             lines.extend(
                 [
-                    f"- **PBO:** `{_fmt_pct(pbo['pbo'])}` (`{_fmt_num(pbo['pbo'], 4)}`)",
+                    f"- **PBO (K={k_strat}):** `{_fmt_pct(pbo['pbo'])}` (`{_fmt_num(pbo['pbo'], 4)}`)",
                     f"- **Median OOS logit:** `{_fmt_num(pbo['median_logit'], 4)}`",
-                    f"- **CSCV splits:** `{pbo['n_splits']}` (`n_blocks={pbo['n_blocks']}`, `n_configs={pbo['n_configs']}`)",
+                    f"- **CSCV splits:** `{pbo['n_splits']}` (`n_blocks={pbo['n_blocks']}`, `K={k_strat}`)",
                 ]
             )
+            if k_strat < 15:
+                lines.append(
+                    f"- **Warning:** Small grid size (`K={k_strat} < 15`); per-strategy PBO is noisy with few configs."
+                )
         else:
-            lines.append(f"- **PBO:** `N/A` — {pbo.get('note') or 'Not computed.'}")
+            lines.append(f"- **PBO (K={k_strat}):** `N/A` — {pbo.get('note') or 'Not computed.'}")
+
+        if isinstance(pbo_pooled, dict):
+            k_pooled = int(pbo_pooled.get("n_configs", 0))
+            lines.extend(
+                [
+                    "",
+                    "#### Pooled PBO (All Configured Strategy Grids — Diagnostic Only, Separate from Per-Strategy PBO)",
+                    "",
+                ]
+            )
+            if pbo_pooled.get("pbo") is not None:
+                lines.extend(
+                    [
+                        f"- **Pooled PBO (K={k_pooled}):** `{_fmt_pct(pbo_pooled['pbo'])}` (`{_fmt_num(pbo_pooled['pbo'], 4)}`)",
+                        f"- **Median OOS logit:** `{_fmt_num(pbo_pooled['median_logit'], 4)}`",
+                        f"- **CSCV splits:** `{pbo_pooled['n_splits']}` (`n_blocks={pbo_pooled['n_blocks']}`, `K={k_pooled}`)",
+                    ]
+                )
+                if k_pooled < 15:
+                    lines.append(
+                        f"- **Warning:** Small pooled grid size (`K={k_pooled} < 15`); pooled PBO is noisy with few configs."
+                    )
+            else:
+                lines.append(
+                    f"- **Pooled PBO (K={k_pooled}):** `N/A` — {pbo_pooled.get('note') or 'Not computed.'}"
+                )
+
         sections.append("\n".join(lines))
 
     return sections

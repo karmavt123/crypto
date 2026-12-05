@@ -219,7 +219,12 @@ def backtest(
     port_trades.sort(key=lambda r: (r["date"], r["symbol"]))
 
     port_initial = initial * len(symbols)
-    port_metrics = metrics.compute(port_equity, port_trades, initial=port_initial)
+    port_metrics = metrics.compute(
+        port_equity,
+        port_trades,
+        initial=port_initial,
+        n_symbols=len(symbols) if symbols else None,
+    )
 
     return {
         "symbol_equities": symbol_equities,
@@ -431,8 +436,9 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
 
     now_utc = datetime.now(timezone.utc)
     ts_slug = now_utc.strftime("%Y%m%dT%H%M%SZ")
-    sweep_dir = runs_dir / f"{ts_slug}_{args.strategy}_sweep_{args.split}"
-    sweep_dir.mkdir(parents=True, exist_ok=True)
+    sweep_dir = report.create_unique_dir(
+        runs_dir / f"{ts_slug}_{args.strategy}_sweep_{args.split}"
+    )
 
     rows = [item["row"] for item in evaluated]
     pd.DataFrame(rows).to_csv(sweep_dir / "sweep.csv", index=False)
@@ -466,6 +472,25 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     params, err_code = _prepare_eval_args(args, runs_dir, allow_test=True)
     if err_code != 0 or params is None:
         return err_code
+
+    git_dirty = report._git_dirty()
+    if git_dirty is not False:
+        reason = (
+            "git status is unknown (not a git repo or git unavailable)"
+            if git_dirty is None
+            else "git working tree has uncommitted changes"
+        )
+        if args.split == "test" and not getattr(args, "allow_dirty", False):
+            print(
+                f"Error: refusing to run --split test because {reason}. "
+                "Commit changes first, or pass --allow-dirty to override.",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            f"Warning: {reason}; validation run may not be reproducible.",
+            file=sys.stderr,
+        )
 
     cfg = load_config(args.config)
     val_cfg = {**validation.DEFAULT_VALIDATION_CFG, **(cfg.get("validation") or {})}
@@ -624,12 +649,10 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         }
 
     # 6. Break-even cost per coin and portfolio
-    max_cost = max(fee, slippage)
-    m_max = (0.5 / max_cost) if max_cost > 0.0 else None
     break_even_per_coin: dict[str, dict] = {}
     for sym in symbols:
         sdf = split_dfs[sym]
-        m_be = validation.break_even_multiplier(
+        be_res = validation.break_even_multiplier(
             sdf["open"].to_numpy(),
             sdf["close"].to_numpy(),
             split_signals[sym],
@@ -637,10 +660,14 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             slippage=slippage,
             initial=initial,
         )
+        m_be = be_res["multiplier"]
         break_even_per_coin[sym] = {
-            "multiplier": m_be,
-            "cost_per_side": None if m_be is None else float(m_be * (fee + slippage)),
-            "m_max": m_max,
+            **be_res,
+            "cost_per_side": (
+                float(m_be * (fee + slippage))
+                if be_res["status"] == "break_even" and m_be is not None
+                else None
+            ),
         }
 
     def _portfolio_return_at_mult(m: float) -> float:
@@ -656,17 +683,28 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         tr = r["portfolio_metrics"].get("total_return")
         return 0.0 if tr is None else float(tr)
 
-    port_m_be = validation.break_even_multiplier_from_fn(
+    port_be_res = validation.break_even_multiplier_from_fn(
         _portfolio_return_at_mult,
         fee=fee,
         slippage=slippage,
         n_iter=30,
     )
+    port_m_be = port_be_res["multiplier"]
     break_even_portfolio = {
-        "multiplier": port_m_be,
-        "cost_per_side": None if port_m_be is None else float(port_m_be * (fee + slippage)),
-        "m_max": m_max,
+        **port_be_res,
+        "cost_per_side": (
+            float(port_m_be * (fee + slippage))
+            if port_be_res["status"] == "break_even" and port_m_be is not None
+            else None
+        ),
     }
+
+    # 6b. Coin contribution & leave-one-out
+    coin_contrib = validation.coin_contribution(
+        base_res["symbol_equities"],
+        bh_res["symbol_equities"],
+        initial=initial,
+    )
 
     # 7. Yearly tables
     yearly_per_coin = {
@@ -715,22 +753,30 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             )
         )
 
-    # 9. Phase 3b statistical inference (bootstrap CIs, Deflated Sharpe Ratio, PBO)
+    # 9. Phase 3b statistical inference (bootstrap CIs, Deflated Sharpe Ratio, PBO & Pooled PBO)
     pbo_matrix: np.ndarray | None = None
     pbo_note: str | None = None
+    pbo_pooled_matrix: np.ndarray | None = None
+    pbo_pooled_note: str | None = None
     strategies_cfg = cfg.get("strategies") or {}
-    grid_spec = strategies_cfg.get(args.strategy)
-    if args.strategy == "buy_hold" or not grid_spec:
+    if args.strategy == "buy_hold":
         pbo_note = "Not applicable (buy_hold or no parameter grid configured)."
+        pbo_pooled_note = "Not applicable for buy_hold."
     else:
-        grid_configs = expand_grid(args.strategy, grid_spec)
-        if len(grid_configs) < 2:
-            pbo_note = "Fewer than 2 valid grid configurations for PBO."
-        else:
-            ret_cols: list[pd.Series] = []
+        active_ret_cols: list[pd.Series] = []
+        all_ret_cols: list[pd.Series] = []
+        seen_pbo_cfgs: set[tuple[str, str]] = set()
+        for strat_name, strat_grid in strategies_cfg.items():
+            if strat_name == "buy_hold" or strat_name not in STRATEGIES or not strat_grid:
+                continue
+            grid_configs = expand_grid(strat_name, strat_grid)
             for idx_cfg, g_params in enumerate(grid_configs):
+                cfg_key = (strat_name, trials.canonical_params(g_params))
+                if cfg_key in seen_pbo_cfgs:
+                    continue
+                seen_pbo_cfgs.add(cfg_key)
                 g_res = backtest(
-                    strategy=args.strategy,
+                    strategy=strat_name,
                     params=g_params,
                     cfg=cfg,
                     split_name="trainval",
@@ -740,9 +786,26 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 )
                 eq = g_res["portfolio_equity"].astype("float64")
                 r_col = eq.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan)
-                ret_cols.append(r_col.rename(f"cfg_{idx_cfg}"))
-            pbo_df = pd.concat(ret_cols, axis=1, join="inner").dropna(how="any")
+                col_series = r_col.rename(f"{strat_name}_{idx_cfg}")
+                all_ret_cols.append(col_series)
+                if strat_name == args.strategy:
+                    active_ret_cols.append(col_series)
+
+        if not strategies_cfg.get(args.strategy):
+            pbo_note = "Not applicable (buy_hold or no parameter grid configured)."
+        elif len(active_ret_cols) < 2:
+            pbo_note = "Fewer than 2 valid grid configurations for PBO."
+        else:
+            pbo_df = pd.concat(active_ret_cols, axis=1, join="inner").dropna(how="any")
             pbo_matrix = pbo_df.to_numpy(dtype=np.float64)
+
+        if len(all_ret_cols) < 2:
+            pbo_pooled_note = (
+                "Fewer than 2 valid grid configurations across configured strategies for pooled PBO."
+            )
+        else:
+            pbo_pooled_df = pd.concat(all_ret_cols, axis=1, join="inner").dropna(how="any")
+            pbo_pooled_matrix = pbo_pooled_df.to_numpy(dtype=np.float64)
 
     ledger_entries = trials.load(path=ledger_path)
     stats_result = validation.statistics_section(
@@ -752,6 +815,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         ledger_entries=ledger_entries,
         pbo_returns_matrix=pbo_matrix,
         pbo_note=pbo_note,
+        pbo_pooled_returns_matrix=pbo_pooled_matrix,
+        pbo_pooled_note=pbo_pooled_note,
         cfg=val_cfg,
         rng=np.random.default_rng(seed),
     )
@@ -805,6 +870,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 "per_coin": break_even_per_coin,
                 "portfolio": break_even_portfolio,
             },
+            "coin_contribution": coin_contrib,
             "param_sensitivity": {
                 "shift": param_shift,
                 "neighbours": neighbour_entries,
@@ -936,6 +1002,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Required acknowledgement to unlock --split test",
+    )
+    p_val.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        default=False,
+        help="Allow running --split test with uncommitted changes or unknown git status",
     )
     p_val.set_defaults(func=_cmd_validate)
 

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
+import platform
 import subprocess
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
 SYMBOL_TRADE_COLS = [
@@ -58,6 +61,24 @@ def _git_dirty() -> bool | None:
     if proc.returncode != 0:
         return None
     return bool(proc.stdout.strip())
+
+
+def create_unique_dir(base_dir: Path) -> Path:
+    """Create ``base_dir``, or ``<base_dir>_2``, ``<base_dir>_3``, ... on collision.
+
+    Uses ``mkdir(exist_ok=False)`` in a retry loop so concurrent or rapid runs
+    within the same second never overwrite an existing folder.
+    """
+    base_dir.parent.mkdir(parents=True, exist_ok=True)
+    candidate = base_dir
+    suffix = 2
+    while True:
+        try:
+            candidate.mkdir(exist_ok=False)
+            return candidate
+        except FileExistsError:
+            candidate = base_dir.parent / f"{base_dir.name}_{suffix}"
+            suffix += 1
 
 
 def _plot_x(index: pd.Index):
@@ -279,8 +300,7 @@ def write_run(
     ts_slug = now_utc.strftime("%Y%m%dT%H%M%SZ")
     ts_iso = now_utc.isoformat()
 
-    run_dir = Path(runs_dir) / f"{ts_slug}_{strategy}_{split_name}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = create_unique_dir(Path(runs_dir) / f"{ts_slug}_{strategy}_{split_name}")
 
     for symbol, eq in symbol_equities.items():
         _write_entity(
@@ -305,10 +325,20 @@ def write_run(
         trade_cols=PORTFOLIO_TRADE_COLS,
     )
 
+    config_sha256 = hashlib.sha256(
+        json.dumps(config, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
     manifest = {
         "timestamp_utc": ts_iso,
         "git_commit": _git_commit(),
         "git_dirty": _git_dirty(),
+        "python_version": platform.python_version(),
+        "package_versions": {
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+        },
+        "config_sha256": config_sha256,
         "strategy": strategy,
         "params": dict(params) if params is not None else {},
         "seed": seed,

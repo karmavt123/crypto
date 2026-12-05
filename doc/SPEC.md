@@ -212,17 +212,19 @@ $$\text{Sharpe} = \sqrt{365}\cdot\frac{\bar{r}}{\sigma_r}$$
 
 ## 10. Tiêu chí "qua vòng v1"
 
+> **Bản v1.1 (2026-12-05), sửa trước khi chạy Test.** Điều kiện 4 chuyển từ từng đồng sang cả danh mục, và điều kiện 6 có định nghĩa chính thức. Lý do: trên nến ngày, mỗi đồng chỉ có 1 đến 10 lệnh trong 2 năm, nên ngưỡng 30 lệnh mỗi đồng không thể đạt bất kể chiến lược tốt hay dở, và quy tắc "bất kỳ lân cận nào lỗ" thất bại do nhiễu. Lý do đến từ toán về cỡ mẫu, không phải từ kết quả Test (tập Test chưa chạy). Xem `v1_feedback.md` mục 3.2 và 3.3.
+
 Với **từng đồng**, một chiến lược thỏa **tất cả** điều kiện sau trên tập **Test**, sau phí và trượt giá, thì coi là "qua" ở đồng đó:
 
 1. Lợi nhuận ròng dương.
 2. Sharpe **hoặc** Calmar cao hơn buy & hold.
 3. Max drawdown không tệ hơn buy & hold.
-4. Có ít nhất **30 lệnh** (nếu ít hơn, ghi "không đủ mẫu để kết luận").
+4. *(v1.1: chuyển xuống danh mục, xem bên dưới.)* Số lệnh từng đồng vẫn được báo cáo; đồng nào dưới 30 lệnh thì gắn cờ cảnh báo "mẫu nhỏ".
 5. Vẫn dương khi phí và trượt giá gấp đôi.
-6. Kết quả không sụp đổ khi tham số lệch ±20%.
+6. Kết quả không sụp đổ khi tham số lệch ±20%. **Định nghĩa (v1.1):** coi là sụp đổ nếu **hơn một nửa** số bộ tham số lân cận có lợi nhuận ròng ≤ 0, **hoặc** (khi Sharpe gốc dương) **trung vị** Sharpe của các lân cận thấp hơn một nửa Sharpe gốc.
 7. Đứng ở nửa trên của phân phối chiến lược `random`.
 
-**Kết luận chung:** chiến lược chỉ được coi là **đáng xem xét tiếp** (không phải "đảm bảo có lời") khi qua ở **ít nhất 3 trong 5 đồng** và danh mục tổng hợp (A9) cũng thỏa các điều kiện 1 đến 3. Ngưỡng 3/5 là đề xuất, xem câu hỏi mở.
+**Kết luận chung:** chiến lược chỉ được coi là **đáng xem xét tiếp** (không phải "đảm bảo có lời") khi qua ở **ít nhất 3 trong 5 đồng**, và danh mục tổng hợp (A9) thỏa các điều kiện 1 đến 3 **và có tổng cộng ít nhất 30 lệnh** (điều kiện 4, v1.1). Nếu danh mục dưới 30 lệnh thì kết luận là "không đủ mẫu để kết luận". Lưu ý: lệnh của 5 đồng không độc lập hoàn toàn vì các đồng thường đi cùng chiều. Ngưỡng 3/5 là đề xuất, xem câu hỏi mở.
 
 **Hai tầng kết luận (theo PAPERS.md).** Qua các điều kiện trên chỉ có nghĩa là *đáng xem xét tiếp*. Báo cáo ghi thêm một tầng riêng: **có bằng chứng thống kê hay không**, tức khoảng tin cậy bootstrap của chênh lệch Sharpe so với buy & hold không chứa 0 và Deflated Sharpe Ratio (xác suất Sharpe thật dương sau hiệu chỉnh) từ 0.95 trở lên. Với tập Test khoảng 3 năm, tầng này rất khó đạt, và trong các nghiên cứu về chiến lược BTC sau chi phí mình đọc thì phần lớn cũng không đạt. Không đạt tầng này thì ghi "chưa đủ bằng chứng", không ghi "thất bại".
 
