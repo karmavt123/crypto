@@ -154,6 +154,23 @@ Ba tập này cố tình rơi vào các chế độ thị trường khác nhau (
 
 Các đồng có ngày bắt đầu khác nhau nên tập Train dài ngắn khác nhau (ví dụ đồng niêm yết muộn có ít năm hơn BTC). Tập Validation và Test dùng **chung mốc ngày cho mọi đồng**.
 
+### 8.1.1 Chia dữ liệu cho v2 và các bước sau (chốt 2026-12-05)
+
+**Vì sao không dùng lại mốc của v1.** Tập Test của v1 (2024-01-01 đến 2026-12-03) đã chạy xong và đã được đọc kết quả. Nến giờ của giai đoạn đó là cùng đường giá với nến ngày, nên nếu v2 lại lấy 2024 đến nay làm Test thì người chọn luật đã biết trước thị trường đi thế nào (rò rỉ gián tiếp, không phải lỗi code).
+
+| Tập (v2) | Khoảng | Trạng thái dữ liệu | Dùng để |
+|---|---|---|---|
+| Train | đầu dữ liệu giờ đến 2023-12-31 | chưa dùng cho nến giờ | Chọn tham số |
+| Validation | 2024-01-01 đến 2026-06-30 | **đã bị nhìn** ở mức nến ngày (Test của v1) | Kiểm tra tham số sống sót, chạy lặp được. Coi là chẩn đoán, không phải bằng chứng độc lập |
+| Holdout mềm | 2026-07-01 đến hết dữ liệu | **đã bị nhìn một phần**: số tổng và bảng theo năm của nến ngày trong v1 đã bao gồm đoạn này, nến giờ thì chưa | Chạy **một lần** mỗi cấu hình sau khi khóa tham số (khóa riêng cho v2, theo cặp chiến lược và khung thời gian) |
+| Forward test | từ ngày khóa trở đi | **chưa tồn tại** lúc khóa | Cổng cuối trước khi nghĩ đến tiền thật, ghi tín hiệu (hoặc paper trading ở v5) trên dữ liệu thời gian thực |
+
+Quy tắc:
+1. **Khóa trước khi chạy Holdout mềm và Forward test:** commit hash, tham số, hash config. Đổi bất cứ thứ gì sau khi đã thấy kết quả Holdout mềm thì Holdout mềm coi như đã hỏng cho cấu hình đó, và Forward test phải bắt đầu lại.
+2. **Chỉ cấu hình qua tiêu chí mục 10 trên Validation và Holdout mềm** mới được đưa vào Forward test. Kết quả nến ngày của v1 không dùng làm cổng cho v2.
+3. **Forward test:** độ dài tối thiểu, số lệnh tối thiểu và tiêu chí qua phải ghi vào SPEC **trước khi bắt đầu**. Đề xuất ban đầu: ít nhất 3 tháng và đủ lệnh theo mục 8.3; Khoa xác nhận hoặc đổi.
+4. **Holdout mềm ngắn** (khoảng 5 tháng), nên tầng "bằng chứng thống kê" gần như không thể đạt ở đây. Nó chỉ dùng để loại bớt, không để khẳng định.
+
 ### 8.2 Kiểm tra độ bền
 - **Độ nhạy tham số:** dịch tham số tốt nhất ±20%; kết quả phải suy giảm êm, không sụp đổ (tìm "cao nguyên", tránh "đỉnh nhọn").
 - **Độ nhạy chi phí (theo PAPERS.md):** chạy lại với phí và trượt giá ở mức 0, 1×, 2× và 3× mặc định, và tính **chi phí hòa vốn** (mức chi phí mỗi chiều làm lợi nhuận ròng về 0). Tài liệu cho thấy lợi thế của luật kỹ thuật trên BTC mất đi khi chi phí tăng vài lần, và việc bỏ qua chi phí có thể làm CAGR phình gần gấp đôi.
@@ -212,7 +229,7 @@ $$\text{Sharpe} = \sqrt{365}\cdot\frac{\bar{r}}{\sigma_r}$$
 
 ## 10. Tiêu chí "qua vòng v1"
 
-> **Bản v1.1 (2026-12-05), sửa trước khi chạy Test.** Điều kiện 4 chuyển từ từng đồng sang cả danh mục, và điều kiện 6 có định nghĩa chính thức. Lý do: trên nến ngày, mỗi đồng chỉ có 1 đến 10 lệnh trong 2 năm, nên ngưỡng 30 lệnh mỗi đồng không thể đạt bất kể chiến lược tốt hay dở, và quy tắc "bất kỳ lân cận nào lỗ" thất bại do nhiễu. Lý do đến từ toán về cỡ mẫu, không phải từ kết quả Test (tập Test chưa chạy). Xem `v1_feedback.md` mục 3.2 và 3.3.
+> **Bản v1.1 (2026-12-05), sửa trước khi chạy Test.** Điều kiện 4 chuyển từ từng đồng sang cả danh mục, và điều kiện 6 có định nghĩa chính thức. Lý do: trên nến ngày, mỗi đồng chỉ có 1 đến 10 lệnh trong 2 năm, nên ngưỡng 30 lệnh mỗi đồng không thể đạt bất kể chiến lược tốt hay dở, và quy tắc "bất kỳ lân cận nào lỗ" thất bại do nhiễu. Lý do đến từ toán về cỡ mẫu, không phải từ kết quả Test (tập Test chưa chạy). Xem `v1_feedback.md` mục 3.2 và 3.3. *Ghi chú trung thực:* định nghĩa mục 6 được viết sau khi đã thấy kết quả Validation (12/15 cặp bị cờ "sụp đổ" theo luật cũ), dù Test chưa chạy.
 
 Với **từng đồng**, một chiến lược thỏa **tất cả** điều kiện sau trên tập **Test**, sau phí và trượt giá, thì coi là "qua" ở đồng đó:
 
@@ -351,13 +368,13 @@ strategies:
 
 Mục tiêu là tiến dần đến điều kiện gần giao dịch thực tế. Mỗi bước phải qua bộ tiêu chí mục 10 (điều chỉnh cho phù hợp) trước khi sang bước sau, và có thể dừng ở bất kỳ bước nào nếu kết quả không đạt. Các yêu cầu bên dưới rút từ tài liệu đã đọc, xem `PAPERS.md`.
 
-- **v1.1 (bổ sung cho nến ngày):**
+- **Bổ sung cho nến ngày (chưa làm; trước đây gọi là v1.1, tên v1.1 nay dùng cho bản sửa theo `v1_feedback.md`):**
   - Thêm luật dựa trên khối lượng (OBV kết hợp trung bình động): trong nghiên cứu lớn về BTC, lớp luật này có kết quả điều chỉnh rủi ro tốt nhất.
   - Thêm bộ lọc chống nhiễu (số ngày giữ tối thiểu hoặc vùng không giao dịch) nếu không làm lưới tham số phình quá lớn.
   - Thêm đánh giá phụ bằng walk-forward chọn lại tham số hằng tháng (cửa sổ chọn 12 tháng; cửa sổ ngắn hơn cho kết quả kém hơn trong nghiên cứu đó).
   - Thêm vài đồng đã sụp đổ nếu còn dữ liệu (cần xác minh) để kiểm tra thiên lệch người sống sót.
   - Cân nhắc CPCV: một nghiên cứu trên dữ liệu mô phỏng cho thấy nó giảm rủi ro overfitting tốt hơn walk-forward, nhưng mình mới đọc phần tóm tắt nên cần đọc toàn văn trước khi áp dụng.
-- **v2: nến 1 giờ** cho cùng 5 đồng. Lệnh nhiều hơn nên chi phí ảnh hưởng nặng hơn. Yêu cầu:
+- **v2: nến 1 giờ** cho cùng 5 đồng. Lệnh nhiều hơn nên chi phí ảnh hưởng nặng hơn. Chia dữ liệu theo mục 8.1.1. Yêu cầu:
   - **Vùng không giao dịch dựa trên chi phí**, chỉ vào lệnh khi biên lợi nhuận kỳ vọng vượt chi phí. Trong một nghiên cứu BTC theo giờ, luật vào lệnh theo dấu dự báo không có bộ lọc này từ +73.5% mỗi năm trước phí xuống −64% sau phí 0.1% (khoảng 10 nghìn lệnh), còn khi có bộ lọc thì chỉ còn vài trăm lệnh và lãi dương.
   - Báo cáo vòng quay vị thế và số lệnh. Loại khỏi suy luận thống kê các cấu hình dưới 20 lệnh.
   - Thử độ nhạy với mốc cắt và ranh giới thời gian (kết quả theo phiên có thể đổi lớn chỉ vì dịch một giờ).

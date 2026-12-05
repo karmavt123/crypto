@@ -7,7 +7,7 @@
 
 ## 1. Trạng thái hiện tại và những việc đã làm
 
-**Trạng thái:** v1 đã xong mọi cột mốc M1 đến M5, và bản **v1.1** (sửa theo `v1_feedback.md`) đã xong, commit `ae1bed8`. M6 (chạy tập Test một lần) **chưa chạy**, vì Khoa quyết định coi kết quả trên tập Validation là kết quả của v1 (mục 4).
+**Trạng thái:** v1 đã xong mọi cột mốc M1 đến M5, và bản **v1.1** (sửa theo `v1_feedback.md`) đã xong, commit `ae1bed8`. M6 (chạy tập Test một lần) **đã chạy ngày 2026-12-05**, trên commit `82a9da5` sạch, kết quả ở mục 2.5. Tập Test của 3 cấu hình này **đã dùng hết**, không chạy lại được.
 
 | Cột mốc (SPEC mục 14) | Trạng thái | Nằm ở đâu |
 |---|---|---|
@@ -16,7 +16,7 @@
 | M3 Baseline buy & hold, metrics, báo cáo, danh mục tổng hợp | Xong | `metrics.py`, `portfolio.py`, `report.py` |
 | M4 Chiến lược `sma_cross`, `donchian`, `rsi_mr`, `random` | Xong | `strategies/`, `validation.py` (random) |
 | M5 Kiểm chứng: chia tập, độ nhạy chi phí và tham số, bootstrap, DSR, PBO, theo năm | Xong | `validation.py`, lệnh `validate` |
-| M6 Chạy Test một lần, kết luận | Chưa chạy (chờ quyết định) | Lệnh `validate --split test` đã sẵn sàng |
+| M6 Chạy Test một lần, kết luận | Xong (2026-12-05) | `runs/*_test/`, khóa `runs/test_lock.json`, mục 2.5 |
 
 **Đã làm thêm ngoài spec (để giữ đúng tinh thần spec):**
 - Sổ ghi mọi cấu hình đã thử `runs/trials.jsonl`, dùng cho Deflated Sharpe (SPEC 8.3).
@@ -107,6 +107,32 @@ PBO gộp 55 cấu hình: 31%. Đây chỉ là chẩn đoán, không dùng để
 
 ---
 
+### 2.5 Kết quả tập Test (M6, 2026-12-05)
+
+**Cách chạy.** Tham số lấy từ quét trên Train, giữ nguyên như hai lần Validation: `sma_cross(10,50)`, `donchian(30,20)`, `rsi_mr(21,30,70)`. Code ở commit `82a9da5`, `git_dirty = false`. Tập Test: 2024-01-01 đến 2026-12-03, 1068 ngày mỗi đồng. Máy chạy là VM Linux (Python 3.12.16, pandas 3.0.1, numpy 2.4.2), khác máy Windows ở bản vá Python. Trước đó chạy lại Validation trong cùng môi trường: `sma_cross` và `donchian` khớp từng số, `rsi_mr` khớp trừ thứ tự các bộ tham số lân cận (thứ tự phụ thuộc thứ tự khóa của `--params`, không ảnh hưởng kết luận), và DSR chênh nhau cỡ $10^{-17}$.
+
+| | Lợi nhuận | Sharpe | Sụt tối đa | Lệnh | Số đồng qua | Kết luận mục 10 | DSR | CI 95% của chênh Sharpe so với B&H |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Buy & hold | +10.1% | 0.34 | −64.6% | | | | | |
+| `sma_cross` | +65.1% | 0.67 | −37.7% | 71 | 4/5 (trượt SOL) | **đáng xem xét tiếp** | 0.18 | [−0.40, 1.05] |
+| `donchian` | +41.7% | 0.52 | −33.8% | 51 | 2/5 (ETH, XRP) | không qua | 0.12 | [−0.55, 0.84] |
+| `rsi_mr` | +2.9% | 0.16 | −28.7% | 7 | 0/5 | không đủ mẫu | 0.04 | [−1.30, 0.84] |
+
+Tầng thống kê: **"chưa đủ bằng chứng"** cho cả 3, vì khoảng tin cậy chứa 0 và DSR xa ngưỡng 0.95.
+
+**Đọc kết quả.**
+- `sma_cross` là kết quả tốt nhất, và lần này lãi **không** dựa vào một đồng: bỏ đồng tốt nhất (BNB) vẫn còn +51.3% so với B&H −3.7%. Đồng duy nhất trượt là SOL (−2.3%), chính là đồng gánh cả danh mục ở Validation. Hai tập cho hai bức tranh khác nhau, nên đừng coi con số nào là "độ lợi thật".
+- `donchian` có danh mục thỏa điều kiện 1 đến 3 và đủ lệnh (51), nhưng chỉ qua 2/5 đồng. Bỏ ETH thì danh mục chỉ còn +20.9%, xấp xỉ B&H (+20.6%). PBO 86% (K=9, nhiễu) khớp với việc kết quả của nó không ổn định giữa các đồng.
+- `rsi_mr`: chỉ 7 lệnh, 4 trong 5 đồng có đúng 1 lệnh. Điều kiện 7 ("trên trung vị random") với 1 lệnh gần như vô nghĩa vì mọi lần xáo trộn đều ra cùng một kết quả. Đừng đọc "PASS" ở cột c7 của `rsi_mr` như bằng chứng.
+- **Phần giảm rủi ro lặp lại ở cả hai tập:** `sma_cross` và `donchian` đều có sụt tối đa nhỏ hơn rõ so với B&H (khoảng −34% đến −38% so với −65%).
+- Chạy 3 chiến lược trên cùng một tập Test là 3 phép so sánh, và `sma_cross` là cái tốt nhất trong 3. "Đáng xem xét tiếp" không có nghĩa "có lợi thế", và DSR 0.18 cho thấy đúng điều đó.
+
+**Hệ quả quy trình.** Tập Test đã dùng cho 3 cấu hình này. Mọi chỉnh sửa luật hay tham số dựa vào kết quả ở mục 2.5 rồi đánh giá lại trên đúng tập Test này sẽ biến Test thành tập huấn luyện. Muốn kiểm tiếp thì cần dữ liệu mới (khung thời gian mới như v2, hoặc dữ liệu tương lai), không phải chạy lại v1.
+
+**Ghi chú về điều kiện 6 (v1.1).** Định nghĩa "sụp đổ" mới được viết sau khi đã thấy kết quả Validation (lúc đó 12/15 cặp bị cờ). Lý do toán về cỡ mẫu vẫn đúng và Test lúc đó chưa chạy, nhưng đây là một lựa chọn có nhìn thấy dữ liệu Validation.
+
+---
+
 ## 3. Đề xuất bước tiếp theo
 
 1. **Sang v2 (nến 1 giờ)** theo SPEC mục 16. Lý do: nến ngày cho quá ít lệnh để kết luận. Nến giờ cho nhiều lệnh hơn, nhưng chi phí ăn mòn mạnh hơn. Cần làm kèm:
@@ -124,7 +150,7 @@ PBO gộp 55 cấu hình: 31%. Đây chỉ là chẩn đoán, không dùng để
 
 | # | Việc | Ghi chú |
 |---|---|---|
-| 1 | **Có chạy tập Test (M6) cho v1 không** | Chạy được một lần cho mỗi chiến lược (`validate --split test --i-know-test-runs-once`). Với tiêu chí v1.1, `sma_cross` và `donchian` có thể cho kết luận thật trên Test, vì tập Test dài khoảng 3 năm nên nhiều lệnh hơn. `rsi_mr` gần như chắc chắn "không đủ mẫu". Code phải ở trạng thái đã commit. Mặc định vẫn là **không chạy** cho đến khi Khoa quyết. |
+| 1 | ~~Có chạy tập Test (M6) cho v1 không~~ | **Đã chạy 2026-12-05**, kết quả ở mục 2.5. Tập Test của 3 cấu hình này đã khóa trong `runs/test_lock.json`. |
 | 2 | ~~Ngưỡng 30 lệnh mỗi đồng~~ | **Đã chốt ở v1.1:** tính trên danh mục (hướng B trong `v1_feedback.md`). |
 | 3 | **Có sang v2 (nến 1 giờ) không** | Xem mục 3. |
 | 4 | **Các câu hỏi mở cũ trong SPEC mục 15** | A1–A6, mốc chia Train/Validation/Test, danh sách 5 đồng, ngưỡng 3/5. v1 đang dùng các giá trị mặc định của spec. |
