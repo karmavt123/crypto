@@ -974,6 +974,7 @@ def test_validate_cli_end_to_end_and_test_lock(
         "deflated_sharpe",
         "pbo",
         "pbo_pooled",
+        "multiple_testing",
         "statistical_tier",
     }
     assert stats["statistical_tier"] == val_data["criteria"]["statistical_tier"]
@@ -982,10 +983,24 @@ def test_validate_cli_end_to_end_and_test_lock(
     assert stats["deflated_sharpe"]["var_sr_source"] == "ledger train sweeps"
     assert stats["pbo"]["diagnostic_only"] is True
     assert stats["pbo"]["n_configs"] == 3
+    assert stats["pbo"]["n_excluded"] == 0
     assert stats["pbo"]["pbo"] is not None
     assert stats["pbo_pooled"]["diagnostic_only"] is True
     assert stats["pbo_pooled"]["n_configs"] == 8
+    assert stats["pbo_pooled"]["n_excluded"] == 0
     assert stats["pbo_pooled"]["pbo"] is not None
+    assert stats["multiple_testing"]["diagnostic_only"] is True
+    assert stats["multiple_testing"]["n_tested"] == 8
+    assert stats["multiple_testing"]["n_excluded"] == 0
+    assert stats["multiple_testing"]["evaluated_in_universe"] is True
+    assert isinstance(stats["multiple_testing"]["evaluated_survives_holm"], bool)
+    assert stats["multiple_testing"]["spa"]["p_value"] is not None
+    # 1d timing sensitivity runs +1/+2 bar delays only (no sub-daily start shifts)
+    assert val_data["timing_sensitivity"]["is_subdaily"] is False
+    assert [v["key"] for v in val_data["timing_sensitivity"]["variants"]] == [
+        "delay_1bar",
+        "delay_2bar",
+    ]
 
     # report.md includes all required validation and Phase 3b statistical sections
     report_text = (run_dir / "report.md").read_text(encoding="utf-8")
@@ -994,6 +1009,7 @@ def test_validate_cli_end_to_end_and_test_lock(
         "## Break-Even Cost",
         "## Coin Contribution",
         "## Parameter Sensitivity",
+        "## Timing Sensitivity",
         "## Random Baseline",
         "## Yearly Results",
         "## Circuit-Breaker Simulation (Reference Only)",
@@ -1123,3 +1139,400 @@ def test_validate_buy_hold_pbo_none_and_analytic_var_sr_fallback(
     assert stats["bootstrap"]["sharpe_diff"]["ci_low"] == 0.0
     assert stats["bootstrap"]["sharpe_diff"]["ci_high"] == 0.0
     assert stats["statistical_tier"] == "not enough evidence"
+    assert stats["multiple_testing"]["spa"]["p_value"] is None
+    assert stats["multiple_testing"]["evaluated_in_universe"] is False
+    assert stats["multiple_testing"]["evaluated_survives_holm"] is None
+    assert stats["multiple_testing"]["note"]
+
+
+def test_daily_returns_hourly_matches_manual_resample_and_daily_unchanged() -> None:
+    # 5 days of hourly data (120 bars) with deterministic fluctuations
+    idx_h = pd.date_range("2024-01-01 00:00", periods=120, freq="h", tz="UTC", name="open_time")
+    t = np.arange(len(idx_h), dtype=np.float64)
+    eq_h = pd.Series(1000.0 + 2.5 * t + 15.0 * np.sin(t / 5.0), index=idx_h, name="equity")
+
+    got_h = validation.daily_returns(eq_h)
+    manual_daily_eq = eq_h.resample("1D").last().dropna()
+    expected_h = manual_daily_eq.pct_change(fill_method=None).dropna()
+    assert len(got_h) == 4
+    assert got_h.index.equals(expected_h.index)
+    assert got_h.to_numpy() == pytest.approx(expected_h.to_numpy(), rel=1e-12)
+
+    # 1d UTC equity matches plain pct_change identically
+    idx_d = pd.date_range("2024-01-01", periods=10, freq="D", tz="UTC", name="open_time")
+    eq_d = pd.Series([1000.0, 1020.0, 1010.0, 1050.0, 1040.0, 1080.0, 1070.0, 1090.0, 1110.0, 1100.0], index=idx_d)
+    got_d = validation.daily_returns(eq_d)
+    expected_d = eq_d.pct_change(fill_method=None).dropna()
+    assert got_d.index.equals(expected_d.index)
+    assert np.array_equal(got_d.to_numpy(), expected_d.to_numpy())
+
+
+def test_trial_sharpe_variance_dedupe_then_filter() -> None:
+    entries = [
+        # Key A: older entry had 50 trades, latest has 5 trades (< 20) -> MUST be dropped after dedupe
+        {"strategy": "sma_cross", "params": {"fast": 5, "slow": 20}, "split": "train", "sharpe_daily": 0.90, "num_trades": 50},
+        {"strategy": "sma_cross", "params": {"slow": 20, "fast": 5}, "split": "train", "sharpe_daily": 0.10, "num_trades": 5},
+        # Key B: older entry had 2 trades, latest has 25 trades (>= 20) -> MUST be kept (0.20)
+        {"strategy": "sma_cross", "params": {"fast": 10, "slow": 50}, "split": "train", "sharpe_daily": 0.01, "num_trades": 2},
+        {"strategy": "sma_cross", "params": {"fast": 10, "slow": 50}, "split": "train", "sharpe_daily": 0.20, "num_trades": 25},
+        # Key C: legacy v1 entry without num_trades field -> MUST be kept (0.40)
+        {"strategy": "donchian", "params": {"n_entry": 20, "n_exit": 10}, "split": "train", "sharpe_daily": 0.40},
+        # Key D: low-trade config (10 < 20) -> dropped when mt=20, kept when mt=0
+        {"strategy": "rsi_mr", "params": {"period": 14, "buy_th": 30, "sell_th": 70}, "split": "train", "sharpe_daily": 0.80, "num_trades": 10},
+    ]
+
+    # With mt=20: only Key B (0.20) and Key C (0.40) survive
+    var_20, count_20 = validation.trial_sharpe_variance(entries, split="train", min_trades_inference=20)
+    assert count_20 == 2
+    assert var_20 == pytest.approx(float(np.var([0.20, 0.40], ddof=1)), rel=1e-12)
+
+    # With mt=0: all 4 distinct keys survive using their latest entries (0.10, 0.20, 0.40, 0.80)
+    var_0, count_0 = validation.trial_sharpe_variance(entries, split="train", min_trades_inference=0)
+    assert count_0 == 4
+    assert var_0 == pytest.approx(float(np.var([0.10, 0.20, 0.40, 0.80], ddof=1)), rel=1e-12)
+
+
+def test_pbo_exclusion_count_and_evaluated_exclusion() -> None:
+    idx = pd.date_range("2023-01-01", periods=100, freq="D", tz="UTC", name="open_time")
+    # Strong steady strategy equity so bootstrap CI & DSR would otherwise be high
+    rng = np.random.default_rng(7)
+    r_strat = 0.015 + rng.normal(0.0, 0.005, size=99)
+    r_bh = rng.normal(0.0, 0.01, size=99)
+    strat_eq = pd.Series(1000.0 * np.concatenate(([1.0], np.cumprod(1.0 + r_strat))), index=idx)
+    bh_eq = pd.Series(1000.0 * np.concatenate(([1.0], np.cumprod(1.0 + r_bh))), index=idx)
+
+    base_res = {"portfolio_equity": strat_eq, "portfolio_metrics": {"num_trades": 5}}
+    bh_res = {"portfolio_equity": bh_eq, "portfolio_metrics": {"num_trades": 0}}
+    pbo_mat = rng.normal(0.0, 0.01, size=(64, 4))
+
+    # With min_trades_inference=20, evaluated config (5 trades) is excluded -> tier forced to "not enough evidence"
+    stats_excl = validation.statistics_section(
+        base_res=base_res,
+        bh_res=bh_res,
+        configs_tried=1,
+        pbo_returns_matrix=pbo_mat,
+        pbo_n_excluded=3,
+        pbo_pooled_returns_matrix=pbo_mat,
+        pbo_pooled_n_excluded=7,
+        cfg={"bootstrap_runs": 100, "bootstrap_mean_block": 5, "pbo_blocks": 8, "min_trades_inference": 20},
+        rng=np.random.default_rng(42),
+    )
+    assert stats_excl.get("excluded_from_inference") is True
+    assert stats_excl["statistical_tier"] == "not enough evidence"
+    assert stats_excl["pbo"]["n_excluded"] == 3
+    assert stats_excl["pbo_pooled"]["n_excluded"] == 7
+
+    # With min_trades_inference=0, same data is NOT excluded and achieves "statistical evidence"
+    stats_ok = validation.statistics_section(
+        base_res=base_res,
+        bh_res=bh_res,
+        configs_tried=1,
+        pbo_returns_matrix=pbo_mat,
+        cfg={"bootstrap_runs": 100, "bootstrap_mean_block": 5, "pbo_blocks": 8, "min_trades_inference": 0},
+        rng=np.random.default_rng(42),
+    )
+    assert "excluded_from_inference" not in stats_ok
+    assert stats_ok["statistical_tier"] == "statistical evidence"
+    assert stats_ok["pbo"]["n_excluded"] == 0
+
+
+def test_spa_test_positive_noise_and_edge_cases() -> None:
+    rng = np.random.default_rng(1234)
+    # (1) One column with clearly positive mean excess -> p_value < 0.05
+    D_pos = rng.normal(0.0, 0.01, size=(250, 8))
+    D_pos[:, 0] += 0.004
+    res_pos = validation.spa_test(D_pos, n_boot=300, mean_block=5, rng=np.random.default_rng(11))
+    assert res_pos["p_value"] is not None
+    assert res_pos["p_value"] < 0.05
+    assert res_pos["statistic"] is not None and res_pos["statistic"] > 0.0
+    assert res_pos["n_configs"] == 8
+    assert res_pos["T"] == 250
+
+    # (2) Pure iid zero-mean noise K=10 -> p_value > 0.1
+    D_noise = np.random.default_rng(2025).normal(0.0, 0.01, size=(250, 10))
+    res_noise = validation.spa_test(D_noise, n_boot=300, mean_block=5, rng=np.random.default_rng(22))
+    assert res_noise["p_value"] is not None
+    assert res_noise["p_value"] > 0.1
+    assert res_noise["n_configs"] == 10
+
+    # (3) T < 3 guard -> p_value and statistic are None
+    D_short = np.array([[0.01, -0.02], [0.02, 0.01]], dtype=np.float64)
+    res_short = validation.spa_test(D_short, n_boot=100, mean_block=2, rng=np.random.default_rng(33))
+    assert res_short["p_value"] is None
+    assert res_short["statistic"] is None
+    assert res_short["T"] == 2
+
+    # (4) Constant zero-variance column is dropped without crashing
+    D_const = np.column_stack([D_pos[:, 0], np.zeros(250, dtype=np.float64)])
+    res_const = validation.spa_test(D_const, n_boot=200, mean_block=5, rng=np.random.default_rng(44))
+    assert res_const["n_configs"] == 1
+    assert res_const["p_value"] is not None and res_const["p_value"] < 0.05
+
+
+def test_holm_bootstrap_monotone_and_ge_raw() -> None:
+    rng = np.random.default_rng(555)
+    D = rng.normal(0.0, 0.01, size=(200, 6))
+    D[:, 0] += 0.005  # clearly positive
+    D[:, 1] += 0.0015  # modest positive
+    D[:, 2] -= 0.003  # negative
+
+    res = validation.holm_bootstrap(D, n_boot=300, mean_block=5, rng=np.random.default_rng(99))
+    raw = res["raw_p_values"]
+    adj = res["adjusted_p_values"]
+    assert len(raw) == 6 and len(adj) == 6
+    assert res["n_configs"] == 6
+    assert res["T"] == 200
+    assert res["n_rejected"] >= 1
+    assert adj[0] < 0.05
+
+    # Every adjusted p is in [raw_p, 1.0]
+    for r_p, a_p in zip(raw, adj):
+        assert 0.0 <= r_p <= a_p <= 1.0
+
+    # Sorted by raw_p, adjusted p-values are non-decreasing (monotone)
+    order = np.argsort(raw, kind="mergesort")
+    adj_sorted = [adj[i] for i in order]
+    assert all(adj_sorted[i] <= adj_sorted[i + 1] + 1e-12 for i in range(len(adj_sorted) - 1))
+
+
+def _make_synthetic_hourly_ohlcv(start: str, end: str, seed: int) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range(start, end, freq="h", tz="UTC", name="open_time")
+    n = len(idx)
+    t = np.arange(n, dtype=np.float64)
+    # Fast enough cycle (~72h = 3d) so small-window hourly strategies generate plenty of round trips
+    wave = 100.0 + 0.004 * t + 18.0 * np.sin(2.0 * np.pi * t / 72.0)
+    close = wave + rng.uniform(-0.3, 0.3, size=n)
+    open_ = np.concatenate(([close[0]], close[:-1]))
+    high = np.maximum(open_, close) * (1.0 + rng.uniform(0.0, 0.003, size=n))
+    low = np.minimum(open_, close) * (1.0 - rng.uniform(0.0, 0.003, size=n))
+    volume = rng.uniform(50.0, 500.0, size=n)
+    return pd.DataFrame(
+        {
+            "open": open_,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+            "quote_volume": volume * close,
+            "trades": rng.integers(50, 500, size=n, dtype=np.int64),
+        },
+        index=idx,
+    )
+
+
+def _setup_synthetic_hourly_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    data_dir = tmp_path / "data"
+    runs_dir = tmp_path / "runs"
+    symbols = ["AAAUSDT", "BBBUSDT"]
+
+    # ~90 days of hourly bars across train (45d), validation (35d), holdout (10d)
+    for i, sym in enumerate(symbols):
+        df = _make_synthetic_hourly_ohlcv("2024-01-01 00:00", "2024-03-31 23:00", seed=300 + i)
+        p = data.processed_path(sym, interval="1h", data_dir=data_dir)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(p)
+
+    orig_load = data.load
+    orig_processed_path = data.processed_path
+
+    def _load(symbol: str, interval: str = "1d", data_dir: Path = data_dir) -> pd.DataFrame:
+        return orig_load(symbol, interval=interval, data_dir=data_dir)
+
+    def _processed_path(symbol: str, interval: str = "1d", data_dir: Path = data_dir) -> Path:
+        return orig_processed_path(symbol, interval=interval, data_dir=data_dir)
+
+    monkeypatch.setattr(data, "load", _load)
+    monkeypatch.setattr(data, "processed_path", _processed_path)
+    monkeypatch.setattr(cli, "RUNS_DIR", runs_dir)
+
+    cfg = {
+        "market": {"symbols": symbols, "interval": "1h"},
+        "costs": {"fee_per_side": 0.001, "slippage_per_side": 0.0005},
+        "capital": {"initial_usdt": 1000},
+        "split": {
+            "train_end": "2024-02-14",
+            "validation_end": "2024-03-20",
+            "final_split": "holdout",
+        },
+        "strategies": {
+            "sma_cross": {"fast": [6, 12], "slow": [24, 48], "band": [0.0]},
+            "donchian": {"n_entry": [24], "n_exit": [12], "band": [0.0]},
+        },
+        "validation": {
+            "seed": 42,
+            "random_runs": 15,
+            "cost_multipliers": [0, 1, 2],
+            "param_shift": 0.2,
+            "circuit_breaker_thresholds": [0.20],
+            "min_round_trips": 5,
+            "min_coins_pass": 1,
+            "min_trades_inference": 5,
+            "bootstrap_runs": 60,
+            "bootstrap_mean_block": 5,
+            "pbo_blocks": 8,
+            "dsr_threshold": 0.95,
+        },
+    }
+    cfg_path = tmp_path / "config_1h.yaml"
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f)
+    return cfg_path
+
+
+def test_backtest_signal_delay_and_start_offset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg_path = _setup_synthetic_hourly_env(tmp_path, monkeypatch)
+    cfg = cli.load_config(cfg_path)
+
+    base = cli.backtest("sma_cross", {"fast": 6, "slow": 24, "band": 0.0}, cfg, "train")
+    d1 = cli.backtest("sma_cross", {"fast": 6, "slow": 24, "band": 0.0}, cfg, "train", signal_delay=1)
+    d2 = cli.backtest("sma_cross", {"fast": 6, "slow": 24, "band": 0.0}, cfg, "train", signal_delay=2)
+
+    sym = "AAAUSDT"
+    assert base["symbol_trades"][sym], "Expected at least one trade on synthetic hourly data"
+    first_base_idx = base["symbol_trades"][sym][0]["index"]
+    assert d1["symbol_trades"][sym][0]["index"] == first_base_idx + 1
+    assert d2["symbol_trades"][sym][0]["index"] == first_base_idx + 2
+
+    # start_offset drops the first 1h / 12h rows from the split while keeping warm-up intact
+    val_base = cli.backtest("sma_cross", {"fast": 6, "slow": 24, "band": 0.0}, cfg, "validation")
+    val_1h = cli.backtest(
+        "sma_cross",
+        {"fast": 6, "slow": 24, "band": 0.0},
+        cfg,
+        "validation",
+        start_offset=pd.Timedelta(hours=1),
+    )
+    val_12h = cli.backtest(
+        "sma_cross",
+        {"fast": 6, "slow": 24, "band": 0.0},
+        cfg,
+        "validation",
+        start_offset=pd.Timedelta(hours=12),
+    )
+    base_len = len(val_base["symbol_equities"][sym])
+    assert len(val_1h["symbol_equities"][sym]) == base_len - 1
+    assert len(val_12h["symbol_equities"][sym]) == base_len - 12
+    assert val_1h["symbol_equities"][sym].index[0] == (
+        val_base["symbol_equities"][sym].index[0] + pd.Timedelta(hours=1)
+    )
+    assert val_12h["symbol_equities"][sym].index[0] == (
+        val_base["symbol_equities"][sym].index[0] + pd.Timedelta(hours=12)
+    )
+
+
+def test_validate_cli_hourly_end_to_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg_path = _setup_synthetic_hourly_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(report, "_git_dirty", lambda: False)
+    runs_dir = tmp_path / "runs"
+
+    code = cli.main(
+        [
+            "validate",
+            "--strategy",
+            "sma_cross",
+            "--params",
+            '{"fast": 6, "slow": 24, "band": 0.0}',
+            "--split",
+            "validation",
+            "--config",
+            str(cfg_path),
+        ]
+    )
+    assert code == 0
+
+    run_dirs = list(runs_dir.glob("*_sma_cross_validation_1h"))
+    assert len(run_dirs) == 1
+    run_dir = run_dirs[0]
+
+    # Ledger is per-interval and only records evaluated config + buy_hold (not timing/PBO/SPA)
+    assert trials.configs_tried(runs_dir / "trials_1h.jsonl") == 2
+
+    raw_val_json = (run_dir / "validation.json").read_text(encoding="utf-8")
+    assert "NaN" not in raw_val_json
+    val_data = json.loads(raw_val_json)
+
+    assert val_data["interval"] == "1h"
+    assert val_data["periods_per_year"] == pytest.approx(8760.0)
+
+    # Multiple testing section present and populated
+    mt = val_data["statistics"]["multiple_testing"]
+    assert mt["diagnostic_only"] is True
+    assert mt["n_tested"] >= 1
+    assert mt["n_excluded"] >= 0
+    assert mt["evaluated_in_universe"] is True
+    assert isinstance(mt["evaluated_survives_holm"], bool)
+    assert mt["spa"]["p_value"] is not None
+    assert 0.0 <= mt["spa"]["p_value"] <= 1.0
+    assert len(mt["holm"]["adjusted_p_values"]) == mt["n_tested"]
+
+    # Timing sensitivity has delay (+1, +2) and sub-daily shifts (+1h, +12h)
+    ts = val_data["timing_sensitivity"]
+    assert ts["interval"] == "1h"
+    assert ts["is_subdaily"] is True
+    assert [v["key"] for v in ts["variants"]] == [
+        "delay_1bar",
+        "delay_2bar",
+        "start_shift_1h",
+        "start_shift_12h",
+    ]
+
+    # Portfolio metrics include turnover fields
+    port_m = json.loads((run_dir / "portfolio" / "metrics.json").read_text(encoding="utf-8"))
+    assert port_m["trades_per_year"] is not None and port_m["trades_per_year"] > 0.0
+    assert port_m["turnover_per_year"] is not None and port_m["turnover_per_year"] > 0.0
+
+    # Report renders new columns, interval/annualisation header, timing sensitivity, daily label, SPA/Holm
+    report_text = (run_dir / "report.md").read_text(encoding="utf-8")
+    assert "Trades/Yr" in report_text
+    assert "Turnover/Yr" in report_text
+    assert "1h" in report_text
+    assert "sqrt(8760)" in report_text
+    assert "## Timing Sensitivity" in report_text
+    assert "Split start +1h" in report_text
+    assert "Split start +12h" in report_text
+    assert "annualised from daily returns (sqrt(365))" in report_text
+    assert "### Multiple Testing (SPA / Holm" in report_text
+
+    # High min_trades_inference excludes all grid configs from PBO & SPA/Holm and flags evaluated config
+    cfg_strict = cli.load_config(cfg_path)
+    cfg_strict["validation"]["min_trades_inference"] = 10000
+    strict_cfg_path = tmp_path / "config_1h_strict.yaml"
+    with open(strict_cfg_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg_strict, f)
+
+    code_strict = cli.main(
+        [
+            "validate",
+            "--strategy",
+            "sma_cross",
+            "--params",
+            '{"fast": 6, "slow": 24, "band": 0.0}',
+            "--split",
+            "validation",
+            "--config",
+            str(strict_cfg_path),
+        ]
+    )
+    assert code_strict == 0
+    strict_dirs = sorted(runs_dir.glob("*_sma_cross_validation_1h*"))
+    assert len(strict_dirs) == 2
+    strict_dir = [d for d in strict_dirs if d != run_dir][0]
+    strict_val = json.loads((strict_dir / "validation.json").read_text(encoding="utf-8"))
+    strict_stats = strict_val["statistics"]
+    assert strict_stats["excluded_from_inference"] is True
+    assert strict_stats["statistical_tier"] == "not enough evidence"
+    assert strict_stats["pbo"]["pbo"] is None
+    assert strict_stats["pbo"]["n_excluded"] == 4
+    assert strict_stats["pbo_pooled"]["pbo"] is None
+    assert strict_stats["pbo_pooled"]["n_excluded"] == 5
+    assert strict_stats["multiple_testing"]["n_tested"] == 0
+    assert strict_stats["multiple_testing"]["n_excluded"] == 5
+    assert strict_stats["multiple_testing"]["evaluated_in_universe"] is False
+    assert strict_stats["multiple_testing"]["evaluated_survives_holm"] is None

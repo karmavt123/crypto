@@ -16,6 +16,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from crypto_bt import timeframe
+
 SYMBOL_TRADE_COLS = [
     "date",
     "side",
@@ -30,6 +32,13 @@ SYMBOL_TRADE_COLS = [
 ]
 
 PORTFOLIO_TRADE_COLS = ["symbol"] + SYMBOL_TRADE_COLS
+
+
+def config_sha256(config: dict) -> str:
+    """Return deterministic SHA-256 hex digest of a configuration dictionary."""
+    return hashlib.sha256(
+        json.dumps(config, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
 
 
 def _git_commit() -> str | None:
@@ -173,6 +182,14 @@ def _fmt_int(val: int | None) -> str:
     return "N/A" if val is None else str(val)
 
 
+def _fmt_dur(val: int | float | None) -> str:
+    if val is None:
+        return "N/A"
+    if isinstance(val, (int, np.integer)) and not isinstance(val, bool):
+        return str(int(val))
+    return f"{float(val):.2f}"
+
+
 def _render_report_md(
     timestamp_utc: str,
     strategy: str,
@@ -191,6 +208,9 @@ def _render_report_md(
     slippage = float(costs["slippage_per_side"])
     initial = float(capital["initial_usdt"])
     params_json = json.dumps(params or {}, sort_keys=True)
+    interval = config.get("market", {}).get("interval", "1d")
+    ppy = timeframe.periods_per_year(interval)
+    ppy_label = str(int(ppy)) if ppy.is_integer() else f"{ppy:g}"
 
     lines: list[str] = [
         f"# Backtest Report — `{strategy}` ({split_name})",
@@ -199,28 +219,31 @@ def _render_report_md(
         f"- **Strategy:** `{strategy}`",
         f"- **Params:** `{params_json}`",
         f"- **Split:** `{split_name}`",
+        f"- **Interval:** `{interval}` (bar-level annualisation: `sqrt({ppy_label})`)",
         f"- **Configs tried:** {configs_tried}",
         "",
         "## Metrics Summary (Measured from Historical Data under Assumed Costs)",
         "",
-        "| Asset | Total Return | CAGR | Max DD | Max DD Dur (d) | Sharpe | Sortino | Calmar | Round Trips | Win Rate | Avg PnL (USDT) | Exposure | Costs (% Init) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Asset | Total Return | CAGR | Max DD | Max DD Dur (d) | Sharpe | Sortino | Calmar | Round Trips | Trades/Yr | Turnover/Yr | Win Rate | Avg PnL (USDT) | Exposure | Costs (% Init) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
     rows = list(symbol_metrics.items()) + [("portfolio", portfolio_metrics)]
     for label, m in rows:
         display = "**portfolio**" if label == "portfolio" else label
         lines.append(
-            "| {label} | {tr} | {cagr} | {mdd} | {mdd_dur} | {sharpe} | {sortino} | {calmar} | {nt} | {wr} | {apnl} | {exp} | {costs} |".format(
+            "| {label} | {tr} | {cagr} | {mdd} | {mdd_dur} | {sharpe} | {sortino} | {calmar} | {nt} | {tpy} | {topy} | {wr} | {apnl} | {exp} | {costs} |".format(
                 label=display,
                 tr=_fmt_pct(m.get("total_return")),
                 cagr=_fmt_pct(m.get("cagr")),
                 mdd=_fmt_pct(m.get("max_drawdown")),
-                mdd_dur=_fmt_int(m.get("max_drawdown_duration_days")),
+                mdd_dur=_fmt_dur(m.get("max_drawdown_duration_days")),
                 sharpe=_fmt_num(m.get("sharpe")),
                 sortino=_fmt_num(m.get("sortino")),
                 calmar=_fmt_num(m.get("calmar")),
                 nt=_fmt_int(m.get("num_trades")),
+                tpy=_fmt_num(m.get("trades_per_year")),
+                topy=_fmt_num(m.get("turnover_per_year")),
                 wr=_fmt_pct(m.get("win_rate")),
                 apnl=_fmt_num(m.get("avg_pnl")),
                 exp=_fmt_pct(m.get("exposure")),
@@ -243,13 +266,16 @@ def _render_report_md(
             f"{info['split_first_date']} | {info['split_last_date']} | {info['split_rows']} |"
         )
 
+    candle_desc = "daily" if interval == "1d" else f"{interval}"
+    bar_unit = "day" if interval == "1d" else f"bar ({interval})"
+
     lines.extend(
         [
             "",
             "## Measured Values vs. Assumptions",
             "",
             "### Measured from Data",
-            "- Historical daily OHLCV candles from Binance (`data/processed/<SYMBOL>_1d.parquet`), verified via SHA-256 in `manifest.json`.",
+            f"- Historical {candle_desc} OHLCV candles from Binance (`data/processed/<SYMBOL>_{interval}.parquet`), verified via SHA-256 in `manifest.json`.",
             "- Per-symbol dataset date boundaries and split bar counts above.",
             "- Equity curves, total return, CAGR, max drawdown, drawdown duration, Sharpe, Sortino, Calmar, round-trip count, win rate, average PnL, exposure, and total realized fee+slippage cost computed under the assumed execution/cost model.",
             "",
@@ -257,7 +283,7 @@ def _render_report_md(
             f"- **Fee per side:** `{fee:.4%}` (configured assumption in `costs.fee_per_side`, not measured from account fills).",
             f"- **Slippage per side:** `{slippage:.4%}` (configured assumption in `costs.slippage_per_side`, not measured from orderbook/fills).",
             f"- **Initial capital:** `{initial:.2f}` USDT per symbol (independent accounts, combined without rebalancing).",
-            "- **Execution model:** Signal computed on day `t` close executes at day `t+1` open; long-only, all-in/all-out; no minimum order size, no funding, no borrowing, no taxes.",
+            f"- **Execution model:** Signal computed on {bar_unit} `t` close executes at {bar_unit} `t+1` open; long-only, all-in/all-out; no minimum order size, no funding, no borrowing, no taxes.",
             "- **Risk-free rate:** `0.0` (used for Sharpe and Sortino).",
             "- **Universe selection:** Fixed list of major symbols (subject to survivorship bias; see `doc/SPEC.md` section 15).",
             "",
@@ -300,7 +326,9 @@ def write_run(
     ts_slug = now_utc.strftime("%Y%m%dT%H%M%SZ")
     ts_iso = now_utc.isoformat()
 
-    run_dir = create_unique_dir(Path(runs_dir) / f"{ts_slug}_{strategy}_{split_name}")
+    interval = config.get("market", {}).get("interval", "1d")
+    interval_suffix = "" if interval == "1d" else f"_{interval}"
+    run_dir = create_unique_dir(Path(runs_dir) / f"{ts_slug}_{strategy}_{split_name}{interval_suffix}")
 
     for symbol, eq in symbol_equities.items():
         _write_entity(
@@ -325,9 +353,7 @@ def write_run(
         trade_cols=PORTFOLIO_TRADE_COLS,
     )
 
-    config_sha256 = hashlib.sha256(
-        json.dumps(config, sort_keys=True, default=str).encode("utf-8")
-    ).hexdigest()
+    cfg_sha256 = config_sha256(config)
 
     manifest = {
         "timestamp_utc": ts_iso,
@@ -338,7 +364,7 @@ def write_run(
             "numpy": np.__version__,
             "pandas": pd.__version__,
         },
-        "config_sha256": config_sha256,
+        "config_sha256": cfg_sha256,
         "strategy": strategy,
         "params": dict(params) if params is not None else {},
         "seed": seed,

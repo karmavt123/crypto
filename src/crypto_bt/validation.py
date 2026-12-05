@@ -26,6 +26,7 @@ DEFAULT_VALIDATION_CFG: dict[str, Any] = {
     "circuit_breaker_thresholds": [0.20, 0.30, 0.40],
     "min_round_trips": 30,
     "min_coins_pass": 3,
+    "min_trades_inference": 0,
     "bootstrap_runs": 2000,
     "bootstrap_mean_block": 20,
     "pbo_blocks": 16,
@@ -33,8 +34,8 @@ DEFAULT_VALIDATION_CFG: dict[str, Any] = {
 }
 
 VERDICT_NOTE = (
-    "Only the Test split gives the final verdict "
-    "(train and validation split results are diagnostic only)."
+    "Only the Test split gives the final verdict (or the Holdout split when configured; "
+    "train and validation split results are diagnostic only)."
 )
 
 
@@ -70,8 +71,9 @@ def _is_finite_num(val: Any) -> bool:
 def _equity_return_and_sharpe(
     eq: np.ndarray,
     initial: float,
+    periods_per_year: float = 365.0,
 ) -> tuple[float | None, float | None]:
-    """Compute net total return and annualised Sharpe (sqrt(365), ddof=1) from equity array."""
+    """Compute net total return and annualised Sharpe (sqrt(periods_per_year), ddof=1) from equity array."""
     n = len(eq)
     if n == 0 or initial <= 0.0:
         return None, None
@@ -87,7 +89,7 @@ def _equity_return_and_sharpe(
         if len(r) >= 2:
             std_r = float(np.std(r, ddof=1))
             if std_r > 0.0 and math.isfinite(std_r):
-                val = float(np.sqrt(365.0) * float(np.mean(r)) / std_r)
+                val = float(np.sqrt(float(periods_per_year)) * float(np.mean(r)) / std_r)
                 if math.isfinite(val):
                     sharpe = val
 
@@ -165,10 +167,13 @@ def random_baseline(
     initial: float,
     n_runs: int,
     rng: Any,
+    periods_per_year: float = 365.0,
 ) -> dict[str, Any]:
     """Run the engine on random signals and compare the strategy against the distribution."""
     strat_eq, _ = engine.run(open_, close, signal, fee=fee, slippage=slippage, initial=initial)
-    strat_return, strat_sharpe = _equity_return_and_sharpe(strat_eq, initial)
+    strat_return, strat_sharpe = _equity_return_and_sharpe(
+        strat_eq, initial, periods_per_year=periods_per_year
+    )
 
     rand_sigs = random_signals(signal, n_runs, rng)
     returns_list: list[float] = []
@@ -176,7 +181,7 @@ def random_baseline(
 
     for rsig in rand_sigs:
         eq, _ = engine.run(open_, close, rsig, fee=fee, slippage=slippage, initial=initial)
-        ret, shp = _equity_return_and_sharpe(eq, initial)
+        ret, shp = _equity_return_and_sharpe(eq, initial, periods_per_year=periods_per_year)
         if ret is not None and math.isfinite(ret):
             returns_list.append(ret)
         if shp is not None and math.isfinite(shp):
@@ -334,11 +339,16 @@ def param_neighbours(
         is_int = isinstance(val, (int, np.integer))
         base_num = int(val) if is_int else float(val)
 
-        raw_candidates = [
-            round(base_num * (1.0 - float(shift))),
-            round(base_num * (1.0 + float(shift))),
-        ]
-        typed_candidates = [int(c) if is_int else float(c) for c in raw_candidates]
+        if is_int:
+            typed_candidates: list[int | float] = [
+                int(round(base_num * (1.0 - float(shift)))),
+                int(round(base_num * (1.0 + float(shift)))),
+            ]
+        else:
+            typed_candidates = [
+                round(base_num * (1.0 - float(shift)), 6),
+                round(base_num * (1.0 + float(shift)), 6),
+            ]
 
         for new_val in typed_candidates:
             if new_val <= 0 or new_val == base_num:
@@ -401,6 +411,7 @@ def coin_contribution(
     symbol_equities: dict[str, pd.Series],
     bh_symbol_equities: dict[str, pd.Series],
     initial: float,
+    periods_per_year: float = 365.0,
 ) -> dict[str, Any]:
     """Compute per-coin PnL, return contribution, and leave-one-out metrics.
 
@@ -442,7 +453,9 @@ def coin_contribution(
             loo_initial = init_val * (n_coins - 1)
             other_strat = {s: symbol_equities[s] for s in symbols if s != sym}
             loo_strat_eq = portfolio.combine(other_strat, initial=init_val)
-            loo_strat_m = metrics.compute(loo_strat_eq, [], initial=loo_initial)
+            loo_strat_m = metrics.compute(
+                loo_strat_eq, [], initial=loo_initial, periods_per_year=periods_per_year
+            )
 
             other_bh = {
                 s: bh_symbol_equities[s]
@@ -451,7 +464,12 @@ def coin_contribution(
             }
             if other_bh:
                 loo_bh_eq = portfolio.combine(other_bh, initial=init_val)
-                loo_bh_m = metrics.compute(loo_bh_eq, [], initial=init_val * len(other_bh))
+                loo_bh_m = metrics.compute(
+                    loo_bh_eq,
+                    [],
+                    initial=init_val * len(other_bh),
+                    periods_per_year=periods_per_year,
+                )
                 loo_bh = {
                     "total_return": loo_bh_m["total_return"],
                     "sharpe": loo_bh_m["sharpe"],
@@ -855,11 +873,14 @@ def criteria(
     if isinstance(statistics, dict) and statistics.get("statistical_tier") is not None:
         stat_tier = str(statistics["statistical_tier"])
     elif isinstance(statistics, dict):
-        stat_tier = compute_statistical_tier(
-            statistics.get("bootstrap"),
-            statistics.get("deflated_sharpe"),
-            dsr_threshold=dsr_threshold,
-        )
+        if statistics.get("excluded_from_inference"):
+            stat_tier = "not enough evidence"
+        else:
+            stat_tier = compute_statistical_tier(
+                statistics.get("bootstrap"),
+                statistics.get("deflated_sharpe"),
+                dsr_threshold=dsr_threshold,
+            )
     else:
         stat_tier = "not enough evidence"
 
@@ -879,14 +900,33 @@ def criteria(
         "verdict": verdict,
         "statistical_tier": stat_tier,
         "verdict_note": VERDICT_NOTE,
-        "is_final_verdict": (split_name == "test") if split_name is not None else None,
+        "is_final_verdict": (
+            split_name in ("test", "holdout")
+        ) if split_name is not None else None,
     }
+
+
+def daily_returns(equity: pd.Series) -> pd.Series:
+    """Resample equity to last observation per UTC day and return simple daily returns.
+
+    Identical to plain ``pct_change`` for 1d UTC data. Non-DatetimeIndex series
+    are treated as already daily. NaN and +/-Inf returns are dropped.
+    """
+    eq = equity.astype("float64")
+    if eq.empty:
+        return pd.Series(dtype="float64", name=eq.name)
+    if isinstance(eq.index, pd.DatetimeIndex):
+        if eq.index.tz is None:
+            eq = eq.tz_localize("UTC")
+        else:
+            eq = eq.tz_convert("UTC")
+        eq = eq.resample("1D").last().dropna()
+    return eq.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).dropna()
 
 
 def _daily_returns_series(equity: pd.Series) -> pd.Series:
     """Compute daily simple returns from an equity Series, dropping NaN/Inf."""
-    eq = equity.astype("float64")
-    return eq.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).dropna()
+    return daily_returns(equity)
 
 
 def _aligned_daily_returns(
@@ -1149,21 +1189,32 @@ def deflated_sharpe(
 def trial_sharpe_variance(
     ledger_entries: list[dict[str, Any]],
     split: str = "train",
+    min_trades_inference: int = 0,
 ) -> tuple[float | None, int]:
     """Sample variance (ddof=1) of ``sharpe_daily`` across distinct configs in a split.
 
-    One value per distinct ``(strategy, canonical_params)`` (latest entry wins),
-    nulls ignored. Returns ``(None, count)`` if fewer than 2 valid values exist.
+    Deduplicates to the latest entry per distinct ``(strategy, canonical_params)`` first,
+    then drops entries whose ``num_trades`` field is present (not None) and strictly less
+    than ``min_trades_inference``; nulls in ``sharpe_daily`` are ignored. Returns
+    ``(None, count)`` if fewer than 2 valid values exist.
     """
-    latest: dict[tuple[str, str], float | None] = {}
+    mt = int(min_trades_inference)
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
     for entry in ledger_entries:
         if entry.get("split") != split:
             continue
         key = (str(entry["strategy"]), trials.canonical_params(entry.get("params")))
-        sd = entry.get("sharpe_daily")
-        latest[key] = float(sd) if _is_finite_num(sd) else None
+        latest[key] = entry
 
-    vals = [v for v in latest.values() if v is not None]
+    vals: list[float] = []
+    for entry in latest.values():
+        nt = entry.get("num_trades")
+        if mt > 0 and nt is not None and int(nt) < mt:
+            continue
+        sd = entry.get("sharpe_daily")
+        if _is_finite_num(sd):
+            vals.append(float(sd))
+
     count = len(vals)
     if count < 2:
         return None, count
@@ -1300,11 +1351,191 @@ def compute_statistical_tier(
     return "statistical evidence" if has_evidence else "not enough evidence"
 
 
+def spa_test(
+    excess: np.ndarray,
+    n_boot: int,
+    mean_block: float,
+    rng: Any,
+    *,
+    _boot_indices: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Hansen (2005) consistent Superior Predictive Ability (SPA) test.
+
+    Tests H0: max_k E[d_k] <= 0 on a ``(T x K)`` matrix of excess daily returns
+    using the studentised statistic with stationary-bootstrap long-run variance
+    ``omega_k^2 = Var*(sqrt(T) * d_bar*_k)`` and consistent threshold recentring
+    ``g_k = d_bar_k if d_bar_k >= -sqrt((omega_k^2 / T) * 2 * ln(ln(T))) else 0``.
+    Columns with zero variance (``omega_k <= 0``) are dropped.
+    """
+    D = np.asarray(excess, dtype=np.float64)
+    if D.ndim != 2:
+        raise ValueError("excess must be a 2D array (T x K)")
+    n_boot_int = int(n_boot)
+    if n_boot_int < 0:
+        raise ValueError("n_boot must be non-negative")
+    mb = float(mean_block)
+    if not math.isfinite(mb) or mb < 1.0:
+        raise ValueError("mean_block must be finite and >= 1")
+    if rng is None or isinstance(rng, (int, np.integer)):
+        rng = np.random.default_rng(rng)
+
+    D = D[np.all(np.isfinite(D), axis=1)]
+    T, K = int(D.shape[0]), int(D.shape[1])
+    if T < 3 or K < 1 or n_boot_int == 0:
+        return {
+            "p_value": None,
+            "statistic": None,
+            "n_configs": K,
+            "T": T,
+        }
+
+    if _boot_indices is not None:
+        boot_indices = np.asarray(_boot_indices, dtype=np.int64)
+        B = int(boot_indices.shape[0])
+        if B == 0:
+            return {
+                "p_value": None,
+                "statistic": None,
+                "n_configs": K,
+                "T": T,
+            }
+    else:
+        B = n_boot_int
+        boot_indices = np.vstack([stationary_bootstrap_indices(T, mb, rng) for _ in range(B)])
+
+    d_bar = np.mean(D, axis=0)
+    d_bar_star = np.empty((B, K), dtype=np.float64)
+    for b in range(B):
+        d_bar_star[b] = np.mean(D[boot_indices[b]], axis=0)
+
+    sqrt_T = math.sqrt(float(T))
+    ddof = 1 if B > 1 else 0
+    omega_sq = np.var(sqrt_T * d_bar_star, axis=0, ddof=ddof)
+    omega = np.sqrt(np.maximum(omega_sq, 0.0))
+    non_const = np.max(D, axis=0) != np.min(D, axis=0)
+    valid_mask = non_const & np.isfinite(omega) & (omega > 0.0)
+
+    if not np.any(valid_mask):
+        return {
+            "p_value": None,
+            "statistic": None,
+            "n_configs": 0,
+            "T": T,
+        }
+
+    d_bar_v = d_bar[valid_mask]
+    d_bar_star_v = d_bar_star[:, valid_mask]
+    omega_v = omega[valid_mask]
+    omega_sq_v = omega_sq[valid_mask]
+    k_valid = int(np.sum(valid_mask))
+
+    t_obs = sqrt_T * d_bar_v / omega_v
+    stat = float(max(0.0, float(np.max(t_obs))))
+
+    log_log_t = math.log(math.log(float(T)))
+    thresh = -np.sqrt((omega_sq_v / float(T)) * (2.0 * log_log_t))
+    g = np.where(d_bar_v >= thresh, d_bar_v, 0.0)
+
+    boot_t = sqrt_T * (d_bar_star_v - g[None, :]) / omega_v[None, :]
+    boot_stat = np.maximum(0.0, np.max(boot_t, axis=1))
+    p_value = float(np.mean(boot_stat >= stat))
+
+    return {
+        "p_value": p_value,
+        "statistic": stat,
+        "n_configs": k_valid,
+        "T": T,
+    }
+
+
+def holm_bootstrap(
+    excess: np.ndarray,
+    n_boot: int,
+    mean_block: float,
+    rng: Any,
+    alpha: float = 0.05,
+    *,
+    _boot_indices: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Per-config one-sided centred stationary bootstrap p-values with Holm step-down adjustment."""
+    D = np.asarray(excess, dtype=np.float64)
+    if D.ndim != 2:
+        raise ValueError("excess must be a 2D array (T x K)")
+    n_boot_int = int(n_boot)
+    if n_boot_int < 0:
+        raise ValueError("n_boot must be non-negative")
+    mb = float(mean_block)
+    if not math.isfinite(mb) or mb < 1.0:
+        raise ValueError("mean_block must be finite and >= 1")
+    alpha_f = float(alpha)
+    if rng is None or isinstance(rng, (int, np.integer)):
+        rng = np.random.default_rng(rng)
+
+    D = D[np.all(np.isfinite(D), axis=1)]
+    T, K = int(D.shape[0]), int(D.shape[1])
+    if T < 1 or K < 1 or n_boot_int == 0:
+        return {
+            "raw_p_values": [None] * K,
+            "adjusted_p_values": [None] * K,
+            "n_rejected": 0,
+            "alpha": alpha_f,
+            "n_configs": K,
+            "T": T,
+        }
+
+    if _boot_indices is not None:
+        boot_indices = np.asarray(_boot_indices, dtype=np.int64)
+        B = int(boot_indices.shape[0])
+        if B == 0:
+            return {
+                "raw_p_values": [None] * K,
+                "adjusted_p_values": [None] * K,
+                "n_rejected": 0,
+                "alpha": alpha_f,
+                "n_configs": K,
+                "T": T,
+            }
+    else:
+        B = n_boot_int
+        boot_indices = np.vstack([stationary_bootstrap_indices(T, mb, rng) for _ in range(B)])
+
+    d_bar = np.mean(D, axis=0)
+    d_bar_star = np.empty((B, K), dtype=np.float64)
+    for b in range(B):
+        d_bar_star[b] = np.mean(D[boot_indices[b]], axis=0)
+
+    centred = d_bar_star - d_bar[None, :]
+    raw_p = np.mean(centred >= d_bar[None, :], axis=0)
+
+    order = np.argsort(raw_p, kind="mergesort")
+    adj_sorted = np.empty(K, dtype=np.float64)
+    running_max = 0.0
+    for rank_idx, orig_idx in enumerate(order):
+        val = float(K - rank_idx) * float(raw_p[orig_idx])
+        if val > running_max:
+            running_max = val
+        adj_sorted[rank_idx] = min(1.0, running_max)
+
+    adj_p = np.empty(K, dtype=np.float64)
+    adj_p[order] = adj_sorted
+
+    n_rejected = int(np.sum(adj_p < alpha_f))
+    return {
+        "raw_p_values": [float(x) for x in raw_p],
+        "adjusted_p_values": [float(x) for x in adj_p],
+        "n_rejected": n_rejected,
+        "alpha": alpha_f,
+        "n_configs": K,
+        "T": T,
+    }
+
+
 def _build_pbo_result(
     returns_matrix: np.ndarray | None,
     n_blocks: int,
     note: str | None,
     default_note: str,
+    n_excluded: int = 0,
 ) -> dict[str, Any]:
     if returns_matrix is not None:
         pbo_core = pbo_cscv(returns_matrix, n_blocks=n_blocks)
@@ -1318,6 +1549,7 @@ def _build_pbo_result(
                 )
         return {
             **pbo_core,
+            "n_excluded": int(n_excluded),
             "diagnostic_only": True,
             "note": resolved_note,
         }
@@ -1327,8 +1559,98 @@ def _build_pbo_result(
         "n_configs": 0,
         "n_blocks": n_blocks,
         "median_logit": None,
+        "n_excluded": int(n_excluded),
         "diagnostic_only": True,
         "note": note or default_note,
+    }
+
+
+def _build_multiple_testing_result(
+    excess_matrix: np.ndarray | None,
+    n_boot: int,
+    mean_block: float,
+    rng: Any,
+    n_excluded: int = 0,
+    evaluated_idx: int | None = None,
+    note: str | None = None,
+    default_note: str = "Not applicable (buy_hold or no parameter grids configured).",
+    alpha: float = 0.05,
+) -> dict[str, Any]:
+    if excess_matrix is None:
+        return {
+            "spa": {"p_value": None, "statistic": None, "n_configs": 0, "T": 0},
+            "holm": {
+                "raw_p_values": [],
+                "adjusted_p_values": [],
+                "n_rejected": 0,
+                "alpha": float(alpha),
+                "n_configs": 0,
+                "T": 0,
+            },
+            "n_tested": 0,
+            "n_excluded": int(n_excluded),
+            "evaluated_in_universe": False,
+            "evaluated_survives_holm": None,
+            "evaluated_holm_p": None,
+            "diagnostic_only": True,
+            "note": note or default_note,
+        }
+
+    D = np.asarray(excess_matrix, dtype=np.float64)
+    if D.ndim != 2:
+        raise ValueError("excess_matrix must be a 2D array (T x K)")
+    D = D[np.all(np.isfinite(D), axis=1)]
+    T, K = int(D.shape[0]), int(D.shape[1])
+
+    if rng is None or isinstance(rng, (int, np.integer)):
+        rng = np.random.default_rng(rng)
+
+    n_boot_int = int(n_boot)
+    mb = float(mean_block)
+    if T >= 1 and K >= 1 and n_boot_int > 0:
+        boot_indices = np.vstack([stationary_bootstrap_indices(T, mb, rng) for _ in range(n_boot_int)])
+        spa_res = spa_test(D, n_boot=n_boot_int, mean_block=mb, rng=rng, _boot_indices=boot_indices)
+        holm_res = holm_bootstrap(
+            D,
+            n_boot=n_boot_int,
+            mean_block=mb,
+            rng=rng,
+            alpha=alpha,
+            _boot_indices=boot_indices,
+        )
+    else:
+        spa_res = spa_test(D, n_boot=n_boot_int, mean_block=mb, rng=rng)
+        holm_res = holm_bootstrap(D, n_boot=n_boot_int, mean_block=mb, rng=rng, alpha=alpha)
+
+    evaluated_in_universe = evaluated_idx is not None and 0 <= int(evaluated_idx) < K
+    evaluated_holm_p: float | None = None
+    evaluated_survives_holm: bool | None = None
+    if evaluated_in_universe:
+        adj_vals = holm_res.get("adjusted_p_values") or []
+        idx_i = int(evaluated_idx)
+        if idx_i < len(adj_vals) and _is_finite_num(adj_vals[idx_i]):
+            evaluated_holm_p = float(adj_vals[idx_i])
+            evaluated_survives_holm = bool(evaluated_holm_p < float(alpha))
+
+    resolved_note = note
+    if resolved_note is None and spa_res.get("p_value") is None:
+        if K < 1:
+            resolved_note = "No eligible grid configurations for multiple-testing adjustment."
+        elif T < 3:
+            resolved_note = "Insufficient aligned daily return observations (T < 3) for SPA test."
+        else:
+            resolved_note = "All excess-return series had zero variance; SPA statistic undefined."
+
+    return {
+        "spa": spa_res,
+        "holm": holm_res,
+        "n_tested": K,
+        "n_excluded": int(n_excluded),
+        "evaluated_in_universe": bool(evaluated_in_universe),
+        "evaluated_survives_holm": evaluated_survives_holm,
+        "evaluated_holm_p": evaluated_holm_p,
+        "diagnostic_only": True,
+        "note": resolved_note,
     }
 
 
@@ -1343,8 +1665,15 @@ def statistics_section(
     pbo_pooled_note: str | None = None,
     cfg: dict[str, Any] | None = None,
     rng: Any = None,
+    pbo_n_excluded: int = 0,
+    pbo_pooled_n_excluded: int = 0,
+    mt_excess_matrix: np.ndarray | None = None,
+    mt_n_excluded: int = 0,
+    mt_evaluated_idx: int | None = None,
+    mt_note: str | None = None,
+    mt_rng: Any = None,
 ) -> dict[str, Any]:
-    """Compute Phase 3b statistics (bootstrap CIs, DSR, PBO, pooled PBO, statistical tier)."""
+    """Compute statistical inference (bootstrap CIs, DSR, PBO, pooled PBO, SPA/Holm, tier)."""
     val_cfg = {
         **DEFAULT_VALIDATION_CFG,
         **(cfg.get("validation", cfg) if isinstance(cfg, dict) else {}),
@@ -1353,11 +1682,17 @@ def statistics_section(
     bootstrap_mean_block = float(val_cfg["bootstrap_mean_block"])
     pbo_blocks = int(val_cfg["pbo_blocks"])
     dsr_threshold = float(val_cfg["dsr_threshold"])
+    min_trades_inf = int(val_cfg.get("min_trades_inference", 0))
 
     if rng is None:
         rng = np.random.default_rng(int(val_cfg["seed"]))
     elif isinstance(rng, (int, np.integer)):
         rng = np.random.default_rng(int(rng))
+
+    if mt_rng is None:
+        mt_rng = np.random.default_rng(int(val_cfg["seed"]) + 1)
+    elif isinstance(mt_rng, (int, np.integer)):
+        mt_rng = np.random.default_rng(int(mt_rng))
 
     strat_r, bh_r = _aligned_daily_returns(
         base_res["portfolio_equity"],
@@ -1373,7 +1708,11 @@ def statistics_section(
     )
 
     T = len(strat_r)
-    var_sr_ledger, ledger_count = trial_sharpe_variance(ledger_entries or [], split="train")
+    var_sr_ledger, ledger_count = trial_sharpe_variance(
+        ledger_entries or [],
+        split="train",
+        min_trades_inference=min_trades_inf,
+    )
     if var_sr_ledger is not None:
         var_sr: float | None = var_sr_ledger
         var_sr_source = "ledger train sweeps"
@@ -1395,23 +1734,47 @@ def statistics_section(
         n_blocks=pbo_blocks,
         note=pbo_note,
         default_note="Not applicable (buy_hold or no parameter grid configured).",
+        n_excluded=pbo_n_excluded,
     )
     pbo_pooled_res = _build_pbo_result(
         pbo_pooled_returns_matrix,
         n_blocks=pbo_blocks,
         note=pbo_pooled_note,
         default_note="Not applicable (buy_hold or no parameter grids configured).",
+        n_excluded=pbo_pooled_n_excluded,
+    )
+    mt_res = _build_multiple_testing_result(
+        mt_excess_matrix,
+        n_boot=bootstrap_runs,
+        mean_block=bootstrap_mean_block,
+        rng=mt_rng,
+        n_excluded=mt_n_excluded,
+        evaluated_idx=mt_evaluated_idx,
+        note=mt_note,
     )
 
-    stat_tier = compute_statistical_tier(boot_res, dsr_res, dsr_threshold=dsr_threshold)
+    pm = base_res.get("portfolio_metrics") if isinstance(base_res, dict) else None
+    eval_nt = pm.get("num_trades") if isinstance(pm, dict) else None
+    excluded_from_inference = (
+        min_trades_inf > 0 and eval_nt is not None and int(eval_nt) < min_trades_inf
+    )
 
-    return {
+    if excluded_from_inference:
+        stat_tier = "not enough evidence"
+    else:
+        stat_tier = compute_statistical_tier(boot_res, dsr_res, dsr_threshold=dsr_threshold)
+
+    out: dict[str, Any] = {
         "bootstrap": boot_res,
         "deflated_sharpe": dsr_res,
         "pbo": pbo_res,
         "pbo_pooled": pbo_pooled_res,
+        "multiple_testing": mt_res,
         "statistical_tier": stat_tier,
     }
+    if excluded_from_inference:
+        out["excluded_from_inference"] = True
+    return out
 
 
 def _fmt_pct(val: float | None) -> str:
@@ -1427,9 +1790,30 @@ def _fmt_bool(val: bool) -> str:
 
 
 def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
-    """Render Phase 3a validation diagnostics as Markdown sections for report.md."""
+    """Render validation diagnostics as Markdown sections for report.md."""
     symbols: list[str] = list(validation_data["symbols"])
     sections: list[str] = []
+
+    # 0. Interval & annualisation header (when present)
+    interval_val = validation_data.get("interval")
+    ppy_val = validation_data.get("periods_per_year")
+    if interval_val is not None:
+        if _is_finite_num(ppy_val):
+            ppy_f = float(ppy_val)
+            ppy_label = str(int(ppy_f)) if ppy_f.is_integer() else f"{ppy_f:g}"
+            ann_str = f"`sqrt({ppy_label})`"
+        else:
+            ann_str = "`N/A`"
+        sections.append(
+            "\n".join(
+                [
+                    "## Validation Context",
+                    "",
+                    f"- **Interval:** `{interval_val}` · **Bar-level Sharpe annualisation:** {ann_str} · "
+                    "**Statistical inference:** daily returns (`sqrt(365)`)",
+                ]
+            )
+        )
 
     # 1. Cost sensitivity
     cs = validation_data["cost_sensitivity"]
@@ -1575,6 +1959,37 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
         lines.append(f"- **Per-coin collapsed:** {collapsed_summary}")
     sections.append("\n".join(lines))
 
+    # 4b. Timing sensitivity
+    ts = validation_data.get("timing_sensitivity")
+    if isinstance(ts, dict):
+        base_ts = ts.get("base") or {}
+        variants = ts.get("variants") or []
+        base_nt = base_ts.get("num_trades")
+        base_nt_str = str(base_nt) if base_nt is not None else "N/A"
+        lines = [
+            "## Timing Sensitivity",
+            "",
+            f"- **Interval:** `{ts.get('interval', 'N/A')}` · "
+            f"**Sub-daily start shifts:** `{'enabled' if ts.get('is_subdaily') else 'skipped (daily/coarser)'}`",
+            "",
+            "| Variant | Portfolio Return | Sharpe | Round Trips | Delta Return vs Base | Delta Sharpe vs Base |",
+            "|---|---:|---:|---:|---:|---:|",
+            f"| **Base** | {_fmt_pct(base_ts.get('total_return'))} | "
+            f"{_fmt_num(base_ts.get('sharpe'))} | {base_nt_str} | — | — |",
+        ]
+        for var in variants:
+            nt_val = var.get("num_trades")
+            nt_str = str(nt_val) if nt_val is not None else "N/A"
+            lines.append(
+                f"| {var.get('label', var.get('key', 'variant'))} | "
+                f"{_fmt_pct(var.get('total_return'))} | "
+                f"{_fmt_num(var.get('sharpe'))} | "
+                f"{nt_str} | "
+                f"{_fmt_pct(var.get('delta_return'))} | "
+                f"{_fmt_num(var.get('delta_sharpe'))} |"
+            )
+        sections.append("\n".join(lines))
+
     # 4. Random baseline
     rb = validation_data["random_baseline"]
     lines = [
@@ -1710,56 +2125,67 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
             f"- **Statistical tier:** **{stat_tier}** "
             f"(requires bootstrap 95% CI lower bound of Sharpe difference > 0 AND DSR >= {_fmt_num(dsr_thresh, 2)}; "
             "separate from c1-c7 verdict and never labeled 'failed').",
-            "",
-            "> **Note (SPEC 8.3 & 10):** A ~3-year Test split has low statistical power "
-            "(even a single locked configuration requires an annualised Sharpe around ~0.95 to clear 5% one-sided "
-            "significance against zero), so a ~3-year Test split rarely reaches the `statistical evidence` tier. "
-            "Not reaching this tier means `not enough evidence`, not `failed`.",
-            "",
-            "### Stationary Bootstrap 95% Confidence Intervals (Portfolio Daily Returns)",
-            "",
-            f"- **Resamples:** `{boot['n_boot']}` · **Valid Sharpe-diff resamples:** `{boot['n_valid']}` "
-            f"· **Mean block length:** `{_fmt_num(boot['mean_block'], 1)}` days",
-            "",
-            "| Metric | Point Estimate | 95% CI Low (2.5%) | 95% CI High (97.5%) | Valid Resamples |",
-            "|---|---:|---:|---:|---:|",
-            f"| Strategy Sharpe (annualised) | {_fmt_num(boot['sharpe']['point'])} | "
-            f"{_fmt_num(boot['sharpe']['ci_low'])} | {_fmt_num(boot['sharpe']['ci_high'])} | "
-            f"{boot['sharpe']['n_valid']}/{boot['n_boot']} |",
-            f"| Strategy Total Return | {_fmt_pct(boot['total_return']['point'])} | "
-            f"{_fmt_pct(boot['total_return']['ci_low'])} | {_fmt_pct(boot['total_return']['ci_high'])} | "
-            f"{boot['total_return']['n_valid']}/{boot['n_boot']} |",
-            f"| Sharpe Diff (Strategy − B&H) | {_fmt_num(boot['sharpe_diff']['point'])} | "
-            f"{_fmt_num(boot['sharpe_diff']['ci_low'])} | {_fmt_num(boot['sharpe_diff']['ci_high'])} | "
-            f"{boot['sharpe_diff']['n_valid']}/{boot['n_boot']} |",
-            "",
-            "### Deflated Sharpe Ratio (DSR)",
-            "",
-            f"- **DSR:** `{_fmt_num(dsr['dsr'], 4)}` (threshold: `{_fmt_num(dsr_thresh, 2)}`)",
-            f"- **Daily SR (non-annualised):** `{_fmt_num(dsr['sr'], 4)}` · "
-            f"**Expected max daily SR (SR0):** `{_fmt_num(dsr['sr0'], 4)}`",
-            f"- **Trials (`configs_tried`):** `{dsr['n_trials']}` · "
-            f"**Trial SR variance (`var_sr`):** `{_fmt_num(dsr['var_sr'], 6)}` "
-            f"(source: `{dsr.get('var_sr_source') or 'N/A'}`)",
-            f"- **Sample length (`T`):** `{dsr['T']}` daily returns · "
-            f"**Skewness:** `{_fmt_num(dsr['skew'], 4)}` · "
-            f"**Pearson kurtosis (normal = 3):** `{_fmt_num(dsr['kurtosis'], 4)}`",
-            "",
-            "### Probability of Backtest Overfitting (PBO / CSCV — Diagnostic Only)",
-            "",
-            "> **Diagnostic only** — computed over the continuous train+validation split "
-            "(CSCV); not used in the Section 10 verdict or as an optimization objective (SPEC 8.3; common reference threshold is 5%).",
-            "",
-            "#### Per-Strategy PBO (Active Strategy Grid)",
-            "",
         ]
+        if stats.get("excluded_from_inference"):
+            lines.append(
+                "- **Excluded from statistical inference:** Portfolio round trips below "
+                "`min_trades_inference` threshold; statistical tier set to `not enough evidence`."
+            )
+        lines.extend(
+            [
+                "",
+                "> **Note (SPEC 8.3 & 10):** A ~3-year Test split has low statistical power "
+                "(even a single locked configuration requires an annualised Sharpe around ~0.95 to clear 5% one-sided "
+                "significance against zero), so a ~3-year Test split rarely reaches the `statistical evidence` tier. "
+                "Not reaching this tier means `not enough evidence`, not `failed`.",
+                "",
+                "### Stationary Bootstrap 95% Confidence Intervals (Portfolio Daily Returns)",
+                "",
+                f"- **Resamples:** `{boot['n_boot']}` · **Valid Sharpe-diff resamples:** `{boot['n_valid']}` "
+                f"· **Mean block length:** `{_fmt_num(boot['mean_block'], 1)}` days",
+                "",
+                "| Metric | Point Estimate | 95% CI Low (2.5%) | 95% CI High (97.5%) | Valid Resamples |",
+                "|---|---:|---:|---:|---:|",
+                f"| Strategy Sharpe (annualised from daily returns (sqrt(365))) | {_fmt_num(boot['sharpe']['point'])} | "
+                f"{_fmt_num(boot['sharpe']['ci_low'])} | {_fmt_num(boot['sharpe']['ci_high'])} | "
+                f"{boot['sharpe']['n_valid']}/{boot['n_boot']} |",
+                f"| Strategy Total Return | {_fmt_pct(boot['total_return']['point'])} | "
+                f"{_fmt_pct(boot['total_return']['ci_low'])} | {_fmt_pct(boot['total_return']['ci_high'])} | "
+                f"{boot['total_return']['n_valid']}/{boot['n_boot']} |",
+                f"| Sharpe Diff (Strategy − B&H) | {_fmt_num(boot['sharpe_diff']['point'])} | "
+                f"{_fmt_num(boot['sharpe_diff']['ci_low'])} | {_fmt_num(boot['sharpe_diff']['ci_high'])} | "
+                f"{boot['sharpe_diff']['n_valid']}/{boot['n_boot']} |",
+                "",
+                "### Deflated Sharpe Ratio (DSR)",
+                "",
+                f"- **DSR:** `{_fmt_num(dsr['dsr'], 4)}` (threshold: `{_fmt_num(dsr_thresh, 2)}`)",
+                f"- **Daily SR (non-annualised):** `{_fmt_num(dsr['sr'], 4)}` · "
+                f"**Expected max daily SR (SR0):** `{_fmt_num(dsr['sr0'], 4)}`",
+                f"- **Trials (`configs_tried`):** `{dsr['n_trials']}` · "
+                f"**Trial SR variance (`var_sr`):** `{_fmt_num(dsr['var_sr'], 6)}` "
+                f"(source: `{dsr.get('var_sr_source') or 'N/A'}`)",
+                f"- **Sample length (`T`):** `{dsr['T']}` daily returns · "
+                f"**Skewness:** `{_fmt_num(dsr['skew'], 4)}` · "
+                f"**Pearson kurtosis (normal = 3):** `{_fmt_num(dsr['kurtosis'], 4)}`",
+                "",
+                "### Probability of Backtest Overfitting (PBO / CSCV — Diagnostic Only)",
+                "",
+                "> **Diagnostic only** — computed over the continuous train+validation split "
+                "(CSCV); not used in the Section 10 verdict or as an optimization objective (SPEC 8.3; common reference threshold is 5%).",
+                "",
+                "#### Per-Strategy PBO (Active Strategy Grid)",
+                "",
+            ]
+        )
         k_strat = int(pbo.get("n_configs", 0))
+        excl_strat = int(pbo.get("n_excluded", 0) or 0)
+        excl_strat_note = f", `excluded={excl_strat}`" if excl_strat > 0 else ""
         if pbo.get("pbo") is not None:
             lines.extend(
                 [
                     f"- **PBO (K={k_strat}):** `{_fmt_pct(pbo['pbo'])}` (`{_fmt_num(pbo['pbo'], 4)}`)",
                     f"- **Median OOS logit:** `{_fmt_num(pbo['median_logit'], 4)}`",
-                    f"- **CSCV splits:** `{pbo['n_splits']}` (`n_blocks={pbo['n_blocks']}`, `K={k_strat}`)",
+                    f"- **CSCV splits:** `{pbo['n_splits']}` (`n_blocks={pbo['n_blocks']}`, `K={k_strat}`{excl_strat_note})",
                 ]
             )
             if k_strat < 15:
@@ -1771,6 +2197,8 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
 
         if isinstance(pbo_pooled, dict):
             k_pooled = int(pbo_pooled.get("n_configs", 0))
+            excl_pooled = int(pbo_pooled.get("n_excluded", 0) or 0)
+            excl_pooled_note = f", `excluded={excl_pooled}`" if excl_pooled > 0 else ""
             lines.extend(
                 [
                     "",
@@ -1783,7 +2211,7 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
                     [
                         f"- **Pooled PBO (K={k_pooled}):** `{_fmt_pct(pbo_pooled['pbo'])}` (`{_fmt_num(pbo_pooled['pbo'], 4)}`)",
                         f"- **Median OOS logit:** `{_fmt_num(pbo_pooled['median_logit'], 4)}`",
-                        f"- **CSCV splits:** `{pbo_pooled['n_splits']}` (`n_blocks={pbo_pooled['n_blocks']}`, `K={k_pooled}`)",
+                        f"- **CSCV splits:** `{pbo_pooled['n_splits']}` (`n_blocks={pbo_pooled['n_blocks']}`, `K={k_pooled}`{excl_pooled_note})",
                     ]
                 )
                 if k_pooled < 15:
@@ -1794,6 +2222,49 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
                 lines.append(
                     f"- **Pooled PBO (K={k_pooled}):** `N/A` — {pbo_pooled.get('note') or 'Not computed.'}"
                 )
+
+        mt = stats.get("multiple_testing")
+        if isinstance(mt, dict):
+            spa = mt.get("spa") or {}
+            holm = mt.get("holm") or {}
+            lines.extend(
+                [
+                    "",
+                    "### Multiple Testing (SPA / Holm — Diagnostic Only)",
+                    "",
+                    "> **Diagnostic only** — Hansen (2005) consistent SPA test and Holm-Bonferroni "
+                    "bootstrap step-down over all configured strategy grids on the evaluated split "
+                    "(daily excess returns vs Buy & Hold); tier rule unchanged.",
+                    "",
+                    f"- **Configs tested:** `{mt.get('n_tested', 0)}` · "
+                    f"**Excluded (< min_trades_inference):** `{mt.get('n_excluded', 0)}`",
+                ]
+            )
+            if spa.get("p_value") is not None:
+                lines.extend(
+                    [
+                        f"- **Hansen SPA p-value:** `{_fmt_num(spa.get('p_value'), 4)}` "
+                        f"(statistic: `{_fmt_num(spa.get('statistic'), 4)}`, "
+                        f"`K={spa.get('n_configs', 0)}`, `T={spa.get('T', 0)}` daily returns)",
+                        f"- **Holm-rejected at 5%:** `{holm.get('n_rejected', 0)}/{holm.get('n_configs', 0)}`",
+                    ]
+                )
+            else:
+                lines.append(
+                    f"- **Hansen SPA p-value:** `N/A` — {mt.get('note') or 'Not computed.'}"
+                )
+
+            in_univ = mt.get("evaluated_in_universe")
+            surv = mt.get("evaluated_survives_holm")
+            eval_p = mt.get("evaluated_holm_p")
+            if surv is None:
+                surv_str = "N/A (buy_hold, excluded, or not in grid)"
+            else:
+                surv_str = f"{'YES' if surv else 'NO'} (Holm-adjusted p = `{_fmt_num(eval_p, 4)}`)"
+            lines.append(
+                f"- **Evaluated config in universe:** `{'YES' if in_univ else 'NO'}` · "
+                f"**Survives Holm (5%):** {surv_str}"
+            )
 
         sections.append("\n".join(lines))
 

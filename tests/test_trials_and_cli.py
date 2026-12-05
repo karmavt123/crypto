@@ -118,7 +118,7 @@ def test_trials_ledger_counts_distinct_pairs(tmp_path: Path) -> None:
     entries = trials.load(ledger)
     assert len(entries) == 4
     for entry in entries:
-        assert set(entry.keys()) == {"timestamp", "strategy", "params", "split", "sharpe_daily"}
+        assert set(entry.keys()) == {"timestamp", "strategy", "params", "split", "sharpe_daily", "num_trades", "interval"}
     assert entries[2]["sharpe_daily"] is None
 
 

@@ -136,3 +136,49 @@ def test_exposure_averaging_two_coins_and_n_symbols_validation() -> None:
         metrics.compute(eq, trades_two, initial=2000.0, n_symbols=1)
     with pytest.raises(ValueError):
         metrics.compute(pd.Series(dtype="float64"), [], n_symbols=0)
+
+
+def test_turnover_and_trades_per_year_hand_case_and_edge_cases() -> None:
+    # Exactly 1 year (365 days): 2020-01-01 to 2020-12-31 (2020 is leap year, so use 2021-01-01..2022-01-01 = 365d)
+    idx = pd.date_range("2021-01-01", "2022-01-01", freq="D", tz="UTC", name="open_time")
+    assert (idx[-1] - idx[0]).total_seconds() / 86400.0 == 365.0
+    eq = pd.Series(1000.0, index=idx, name="equity")  # mean equity = 1000.0
+
+    # 2 round trips (4 fills): notional = 10*100 + 10*120 + 5*200 + 5*220 = 1000 + 1200 + 1000 + 1100 = 4300
+    # Plus one fill missing qty/fill_price -> skipped without KeyError
+    trades = [
+        {"side": "buy", "index": 1, "qty": 10.0, "fill_price": 100.0, "fee": 1.0, "slippage_cost": 0.5, "pnl": None},
+        {"side": "sell", "index": 10, "qty": 10.0, "fill_price": 120.0, "fee": 1.2, "slippage_cost": 0.6, "pnl": 197.0},
+        {"side": "buy", "index": 20, "qty": 5.0, "fill_price": 200.0, "fee": 1.0, "slippage_cost": 0.5, "pnl": None},
+        {"side": "sell", "index": 30, "qty": 5.0, "fill_price": 220.0, "fee": 1.1, "slippage_cost": 0.55, "pnl": 97.0},
+        {"side": "buy", "index": 40, "fee": 0.0, "slippage_cost": 0.0, "pnl": None},  # missing qty & fill_price
+    ]
+
+    m = metrics.compute(eq, trades, initial=1000.0)
+    assert m["num_trades"] == 2
+    assert m["trades_per_year"] == pytest.approx(2.0, rel=1e-12)
+    assert m["turnover_per_year"] == pytest.approx(4300.0 / 1000.0 / 1.0, rel=1e-12)
+
+    # Half-year (182.5 days -> years = 0.5): rates double
+    idx_half = pd.date_range("2021-01-01", periods=183, freq="D", tz="UTC", name="open_time")
+    # 182 days -> years = 182 / 365
+    eq_half = pd.Series(2000.0, index=idx_half, name="equity")
+    trades_one = [
+        {"side": "buy", "index": 1, "qty": 10.0, "fill_price": 100.0, "fee": 0.0, "slippage_cost": 0.0, "pnl": None},
+        {"side": "sell", "index": 5, "qty": 10.0, "fill_price": 100.0, "fee": 0.0, "slippage_cost": 0.0, "pnl": 0.0},
+    ]
+    m_half = metrics.compute(eq_half, trades_one, initial=2000.0)
+    expected_years = 182.0 / 365.0
+    assert m_half["trades_per_year"] == pytest.approx(1.0 / expected_years, rel=1e-12)
+    assert m_half["turnover_per_year"] == pytest.approx(2000.0 / 2000.0 / expected_years, rel=1e-12)
+
+    # Single-bar equity (years == 0) -> None for both
+    eq_one = pd.Series([1000.0], index=idx[:1], name="equity")
+    m_zero_yr = metrics.compute(eq_one, trades_one, initial=1000.0)
+    assert m_zero_yr["trades_per_year"] is None
+    assert m_zero_yr["turnover_per_year"] is None
+
+    # Empty equity -> None for both
+    m_empty = metrics.compute(pd.Series(dtype="float64"), [])
+    assert m_empty["trades_per_year"] is None
+    assert m_empty["turnover_per_year"] is None

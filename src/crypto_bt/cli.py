@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from crypto_bt import data, engine, metrics, portfolio, report, trials, validation
+from crypto_bt import data, engine, metrics, portfolio, report, timeframe, trials, validation
 from crypto_bt.strategies import STRATEGIES, expand_grid
 
 DEFAULT_CONFIG = "configs/default.yaml"
@@ -36,35 +36,46 @@ def split(df: pd.DataFrame, cfg: dict, name: str) -> tuple[pd.DataFrame, pd.Data
 
     ``warmup_df`` contains all history up to the split end date so indicators
     can warm up without leaking data from later splits. ``split_df`` contains
-    only the rows inside the requested split:
-      - train:      start .. train_end
-      - validation: train_end + 1d .. validation_end
-      - trainval:   start .. validation_end (internal; continuous across boundary)
-      - test:       validation_end + 1d .. end
+    only the rows inside the requested split using end-exclusive ``day + 1d``
+    boundaries so intraday bars on boundary dates are preserved:
+      - train:        index < train_end + 1d
+      - validation:   train_end + 1d <= index < validation_end + 1d
+      - trainval:     index < validation_end + 1d (internal; continuous)
+      - test/holdout: index >= validation_end + 1d
     """
     split_cfg = cfg["split"]
     train_end = _match_tz(pd.Timestamp(split_cfg["train_end"]), df.index)
     val_end = _match_tz(pd.Timestamp(split_cfg["validation_end"]), df.index)
     one_day = pd.Timedelta(days=1)
+    train_cutoff = train_end + one_day
+    val_cutoff = val_end + one_day
 
     if name == "train":
-        warmup_df = df.loc[df.index <= train_end]
+        warmup_df = df.loc[df.index < train_cutoff]
         split_df = warmup_df
     elif name == "validation":
-        warmup_df = df.loc[df.index <= val_end]
-        split_df = df.loc[(df.index >= train_end + one_day) & (df.index <= val_end)]
+        warmup_df = df.loc[df.index < val_cutoff]
+        split_df = df.loc[(df.index >= train_cutoff) & (df.index < val_cutoff)]
     elif name == "trainval":
-        warmup_df = df.loc[df.index <= val_end]
+        warmup_df = df.loc[df.index < val_cutoff]
         split_df = warmup_df
-    elif name == "test":
+    elif name in ("test", "holdout"):
         warmup_df = df
-        split_df = df.loc[df.index >= val_end + one_day]
+        split_df = df.loc[df.index >= val_cutoff]
     else:
         raise ValueError(
-            f"Unknown split {name!r}; expected 'train', 'validation', 'trainval', or 'test'"
+            f"Unknown split {name!r}; expected 'train', 'validation', 'trainval', 'test', or 'holdout'"
         )
 
     return warmup_df, split_df
+
+
+def get_final_split(cfg: dict) -> str:
+    """Return configured final split name ('test' or 'holdout', default 'test')."""
+    final = str((cfg.get("split") or {}).get("final_split", "test"))
+    if final not in ("test", "holdout"):
+        raise ValueError(f"Invalid split.final_split {final!r}; expected 'test' or 'holdout'")
+    return final
 
 
 def _resolve_runs_dir(runs_dir: str | Path | None = None) -> Path:
@@ -123,6 +134,73 @@ def record_test_lock(
     return lock
 
 
+def holdout_lock_path(runs_dir: str | Path | None = None) -> Path:
+    return _resolve_runs_dir(runs_dir) / "holdout_lock.json"
+
+
+def holdout_lock_key(strategy: str, interval: str) -> str:
+    return f"{strategy}@{interval}"
+
+
+def load_holdout_lock(runs_dir: str | Path | None = None) -> dict[str, dict]:
+    p = holdout_lock_path(runs_dir)
+    if not p.exists():
+        return {}
+    with open(p, "r", encoding="utf-8") as f:
+        obj = json.load(f)
+    if not isinstance(obj, dict):
+        raise ValueError(f"Invalid holdout lock file format at {p}")
+    return obj
+
+
+def check_holdout_lock(
+    strategy: str,
+    interval: str,
+    runs_dir: str | Path | None = None,
+) -> None:
+    """Raise RuntimeError if (strategy, interval) has already been evaluated on holdout."""
+    lock = load_holdout_lock(runs_dir)
+    key = holdout_lock_key(strategy, interval)
+    if key in lock:
+        prev = lock[key]
+        raise RuntimeError(
+            f"Holdout split already run for {key!r} "
+            f"(timestamp={prev.get('timestamp')}, params={prev.get('params')}). "
+            f"Refusing to run holdout a second time (lock: {holdout_lock_path(runs_dir)})."
+        )
+
+
+def record_holdout_lock(
+    strategy: str,
+    interval: str,
+    params: dict | None,
+    config: dict,
+    runs_dir: str | Path | None = None,
+    timestamp: datetime | None = None,
+    git_commit: str | None = None,
+) -> dict[str, dict]:
+    """Record a successful holdout-split run for (strategy, interval) in holdout_lock.json."""
+    lock = load_holdout_lock(runs_dir)
+    now_utc = timestamp or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    else:
+        now_utc = now_utc.astimezone(timezone.utc)
+
+    key = holdout_lock_key(strategy, interval)
+    lock[key] = {
+        "timestamp": now_utc.isoformat(),
+        "params": dict(params) if params is not None else {},
+        "git_commit": git_commit if git_commit is not None else report._git_commit(),
+        "config_sha256": report.config_sha256(config),
+    }
+    p = holdout_lock_path(runs_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(lock, f, indent=2, sort_keys=True)
+    return lock
+
+
 def backtest(
     strategy: str,
     params: dict | None,
@@ -131,8 +209,16 @@ def backtest(
     fee: float | None = None,
     slippage: float | None = None,
     loaded_data: dict[str, tuple[pd.DataFrame, Path, str]] | None = None,
+    signal_delay: int = 0,
+    start_offset: pd.Timedelta | None = None,
 ) -> dict:
     """Run a strategy across all configured symbols and combine into a portfolio.
+
+    Optional timing-sensitivity controls (defaulting to standard behaviour):
+      - ``signal_delay``: shift the full warm-up signal forward by ``signal_delay``
+        bars (fill value 0) before slicing to the split index.
+      - ``start_offset``: drop rows before ``split_df.index[0] + start_offset``
+        from each symbol's split (warm-up is unchanged).
 
     Returns a dict with keys:
       - symbol_equities
@@ -146,11 +232,19 @@ def backtest(
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}")
 
+    delay = int(signal_delay)
+    if delay < 0:
+        raise ValueError(f"signal_delay must be non-negative, got {signal_delay!r}")
+    offset = pd.Timedelta(start_offset) if start_offset is not None else None
+    if offset is not None and offset < pd.Timedelta(0):
+        raise ValueError(f"start_offset must be non-negative, got {start_offset!r}")
+
     strategy_fn = STRATEGIES[strategy]
     strategy_params = dict(params) if params is not None else {}
 
     symbols = cfg["market"]["symbols"]
     interval = cfg["market"].get("interval", "1d")
+    ppy = timeframe.periods_per_year(interval)
     fee_val = float(cfg["costs"]["fee_per_side"]) if fee is None else float(fee)
     slippage_val = (
         float(cfg["costs"]["slippage_per_side"]) if slippage is None else float(slippage)
@@ -175,6 +269,15 @@ def backtest(
             raise ValueError(f"No rows for {symbol} in split {split_name!r}")
 
         full_sig = strategy_fn(warmup_df, **strategy_params)
+        if delay > 0:
+            full_sig = full_sig.shift(delay, fill_value=0).astype(np.int64)
+        if offset is not None and offset > pd.Timedelta(0):
+            cutoff = split_df.index[0] + offset
+            split_df = split_df.loc[split_df.index >= cutoff]
+            if split_df.empty:
+                raise ValueError(
+                    f"No rows for {symbol} in split {split_name!r} after start_offset={offset}"
+                )
         split_sig = full_sig.loc[split_df.index]
 
         eq_arr, raw_trades = engine.run(
@@ -195,7 +298,13 @@ def backtest(
 
         symbol_equities[symbol] = eq_series
         symbol_trades[symbol] = annotated_trades
-        symbol_metrics[symbol] = metrics.compute(eq_series, annotated_trades, initial=initial)
+        symbol_metrics[symbol] = metrics.compute(
+            eq_series,
+            annotated_trades,
+            initial=initial,
+            periods_per_year=ppy,
+        )
+        filled_bars = int(df["filled"].sum()) if "filled" in df.columns else 0
         data_manifest[symbol] = {
             "path": str(p),
             "sha256": sha,
@@ -204,6 +313,7 @@ def backtest(
             "split_first_date": split_df.index[0].isoformat(),
             "split_last_date": split_df.index[-1].isoformat(),
             "split_rows": len(split_df),
+            "filled_bars": filled_bars,
         }
 
     port_equity = portfolio.combine(symbol_equities, initial=initial)
@@ -224,6 +334,7 @@ def backtest(
         port_trades,
         initial=port_initial,
         n_symbols=len(symbols) if symbols else None,
+        periods_per_year=ppy,
     )
 
     return {
@@ -241,14 +352,16 @@ def _cmd_download(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     symbols = cfg["market"]["symbols"]
     interval = cfg["market"].get("interval", "1d")
+    use_cache = bool(getattr(args, "use_cache", False))
 
     for symbol in symbols:
-        df = data.download_symbol(symbol, interval=interval)
+        df = data.download_symbol(symbol, interval=interval, use_cache=use_cache)
         p = data.processed_path(symbol, interval=interval)
         sha = data.file_sha256(p)
+        extra = f" filled={int(df['filled'].sum())}" if "filled" in df.columns else ""
         print(
             f"{symbol}: {len(df)} bars "
-            f"({df.index[0].date()} .. {df.index[-1].date()}) sha256={sha[:12]}"
+            f"({df.index[0].date()} .. {df.index[-1].date()}){extra} sha256={sha[:12]}"
         )
     return 0
 
@@ -258,26 +371,46 @@ def _prepare_eval_args(
     runs_dir: Path,
     *,
     allow_test: bool,
+    cfg: dict | None = None,
 ) -> tuple[dict | None, int]:
-    """Validate test-split policy/lock and parse --params JSON for run and validate."""
-    if args.split == "test":
+    """Validate final-split policy/lock and parse --params JSON for run and validate."""
+    if args.split in ("test", "holdout"):
         if not allow_test:
             print(
-                "Error: --split test is not allowed for 'run'. "
-                "Use 'validate --split test --i-know-test-runs-once' "
-                "(only 'validate' may evaluate the Test split and produce the Section 10 verdict).",
+                f"Error: --split {args.split} is not allowed for 'run'. "
+                f"Use 'validate --split {args.split} --i-know-test-runs-once' "
+                f"(only 'validate' may evaluate the {args.split} split and produce the Section 10 verdict).",
                 file=sys.stderr,
             )
             return None, 2
+
+        try:
+            final_split = get_final_split(cfg) if cfg is not None else "test"
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return None, 2
+
+        if args.split != final_split:
+            print(
+                f"Error: --split {args.split} is not allowed for this config "
+                f"(split.final_split is {final_split!r}; use --split {final_split}).",
+                file=sys.stderr,
+            )
+            return None, 2
+
         if not getattr(args, "i_know_test_runs_once", False):
             print(
-                "Error: --split test requires --i-know-test-runs-once "
-                "(test split must only be run once after parameters are locked).",
+                f"Error: --split {args.split} requires --i-know-test-runs-once "
+                f"({args.split} split must only be run once after parameters are locked).",
                 file=sys.stderr,
             )
             return None, 2
         try:
-            check_test_lock(args.strategy, runs_dir=runs_dir)
+            if args.split == "test":
+                check_test_lock(args.strategy, runs_dir=runs_dir)
+            else:
+                interval = (cfg or {}).get("market", {}).get("interval", "1d")
+                check_holdout_lock(args.strategy, interval=interval, runs_dir=runs_dir)
         except RuntimeError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return None, 2
@@ -302,6 +435,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return err_code
 
     cfg = load_config(args.config)
+    interval = cfg["market"].get("interval", "1d")
     fee = float(cfg["costs"]["fee_per_side"])
     slippage = float(cfg["costs"]["slippage_per_side"])
 
@@ -314,16 +448,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
         slippage=slippage,
     )
 
-    ledger_path = runs_dir / "trials.jsonl"
+    lp = trials.ledger_path(interval, runs_dir=runs_dir)
     sd = trials.compute_sharpe_daily(result["portfolio_equity"])
     trials.record(
         strategy=args.strategy,
         params=params,
         split=args.split,
         sharpe_daily=sd,
-        path=ledger_path,
+        num_trades=result["portfolio_metrics"].get("num_trades"),
+        interval=interval,
+        path=lp,
     )
-    n_tried = trials.configs_tried(path=ledger_path)
+    n_tried = trials.configs_tried(path=lp)
 
     run_dir = report.write_run(
         strategy=args.strategy,
@@ -353,6 +489,17 @@ def _sharpe_sort_key(item: dict) -> tuple[int, float]:
     return (0, -float(val))
 
 
+def _equity_years(eq: pd.Series, bars_per_day: float = 1.0) -> float:
+    n = len(eq)
+    if n < 2:
+        return 0.0
+    if isinstance(eq.index, pd.DatetimeIndex):
+        days = (eq.index[-1] - eq.index[0]).total_seconds() / 86400.0
+    else:
+        days = float(n - 1) / bars_per_day
+    return float(days / 365.0)
+
+
 def _cmd_sweep(args: argparse.Namespace) -> int:
     if args.split not in ("train", "validation"):
         print(
@@ -365,8 +512,11 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     symbols = cfg["market"]["symbols"]
     interval = cfg["market"].get("interval", "1d")
+    bpd = timeframe.bars_per_day(interval)
     fee = float(cfg["costs"]["fee_per_side"])
     slippage = float(cfg["costs"]["slippage_per_side"])
+    val_cfg = {**validation.DEFAULT_VALIDATION_CFG, **(cfg.get("validation") or {})}
+    min_trades_inf = int(val_cfg.get("min_trades_inference", 0))
 
     strategies_cfg = cfg.get("strategies") or {}
     grid_spec = strategies_cfg.get(args.strategy)
@@ -391,7 +541,7 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
         p = data.processed_path(symbol, interval=interval)
         loaded_data[symbol] = (df, p, data.file_sha256(p))
 
-    ledger_path = runs_dir / "trials.jsonl"
+    lp = trials.ledger_path(interval, runs_dir=runs_dir)
     evaluated: list[dict] = []
 
     for params in param_grid:
@@ -404,13 +554,16 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
             slippage=slippage,
             loaded_data=loaded_data,
         )
+        pm = res["portfolio_metrics"]
         sd = trials.compute_sharpe_daily(res["portfolio_equity"])
         trials.record(
             strategy=args.strategy,
             params=params,
             split=args.split,
             sharpe_daily=sd,
-            path=ledger_path,
+            num_trades=pm.get("num_trades"),
+            interval=interval,
+            path=lp,
         )
 
         row: dict[str, object] = {"params": trials.canonical_params(params)}
@@ -418,9 +571,22 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
             sm = res["symbol_metrics"][symbol]
             for field in SWEEP_METRIC_FIELDS:
                 row[f"{symbol}_{field}"] = sm.get(field)
-        pm = res["portfolio_metrics"]
+            sym_years = _equity_years(res["symbol_equities"][symbol], bars_per_day=bpd)
+            sym_nt = sm.get("num_trades")
+            row[f"{symbol}_trades_per_year"] = (
+                float(sym_nt / sym_years) if (sym_nt is not None and sym_years > 0.0) else None
+            )
+
         for field in SWEEP_METRIC_FIELDS:
             row[f"portfolio_{field}"] = pm.get(field)
+        port_years = _equity_years(res["portfolio_equity"], bars_per_day=bpd)
+        port_nt = pm.get("num_trades")
+        port_tpy = (
+            float(port_nt / port_years) if (port_nt is not None and port_years > 0.0) else None
+        )
+        row["portfolio_trades_per_year"] = port_tpy
+        row["num_trades"] = port_nt
+        row["trades_per_year"] = port_tpy
 
         evaluated.append(
             {
@@ -432,44 +598,81 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
         )
 
     evaluated.sort(key=_sharpe_sort_key)
-    best = evaluated[0]
+    eligible = [
+        item
+        for item in evaluated
+        if int(item["portfolio_metrics"].get("num_trades") or 0) >= min_trades_inf
+    ]
+    best = eligible[0] if eligible else None
 
     now_utc = datetime.now(timezone.utc)
     ts_slug = now_utc.strftime("%Y%m%dT%H%M%SZ")
+    interval_suffix = "" if interval == "1d" else f"_{interval}"
     sweep_dir = report.create_unique_dir(
-        runs_dir / f"{ts_slug}_{args.strategy}_sweep_{args.split}"
+        runs_dir / f"{ts_slug}_{args.strategy}_sweep_{args.split}{interval_suffix}"
     )
 
     rows = [item["row"] for item in evaluated]
     pd.DataFrame(rows).to_csv(sweep_dir / "sweep.csv", index=False)
 
-    best_payload = {
-        "timestamp_utc": now_utc.isoformat(),
-        "strategy": args.strategy,
-        "split": args.split,
-        "params": best["params"],
-        "portfolio_metrics": best["portfolio_metrics"],
-        "symbol_metrics": best["symbol_metrics"],
-        "configs_evaluated": len(evaluated),
-        "configs_tried": trials.configs_tried(path=ledger_path),
-    }
+    if best is None:
+        best_payload: dict[str, object] = {
+            "timestamp_utc": now_utc.isoformat(),
+            "strategy": args.strategy,
+            "split": args.split,
+            "interval": interval,
+            "min_trades_inference": min_trades_inf,
+            "best": None,
+            "params": None,
+            "portfolio_metrics": None,
+            "symbol_metrics": None,
+            "message": (
+                f"No config met min_trades_inference={min_trades_inf} "
+                f"(all {len(evaluated)} configs had fewer portfolio round trips)."
+            ),
+            "configs_evaluated": len(evaluated),
+            "configs_eligible": 0,
+            "configs_tried": trials.configs_tried(path=lp),
+        }
+    else:
+        best_payload = {
+            "timestamp_utc": now_utc.isoformat(),
+            "strategy": args.strategy,
+            "split": args.split,
+            "interval": interval,
+            "min_trades_inference": min_trades_inf,
+            "params": best["params"],
+            "portfolio_metrics": best["portfolio_metrics"],
+            "symbol_metrics": best["symbol_metrics"],
+            "configs_evaluated": len(evaluated),
+            "configs_eligible": len(eligible),
+            "configs_tried": trials.configs_tried(path=lp),
+        }
     with open(sweep_dir / "best.json", "w", encoding="utf-8") as f:
         json.dump(best_payload, f, indent=2)
 
-    best_sharpe = best["portfolio_metrics"].get("sharpe")
-    sharpe_str = "N/A" if best_sharpe is None else f"{best_sharpe:.4f}"
     print(f"Sweep written to {sweep_dir}")
-    print(
-        f"Best config ({args.strategy}, {args.split}): "
-        f"{trials.canonical_params(best['params'])} (portfolio Sharpe={sharpe_str})"
-    )
+    if best is None:
+        print(
+            f"Best config ({args.strategy}, {args.split}): None — "
+            f"no config met min_trades_inference={min_trades_inf} "
+            f"(all {len(evaluated)} configs below threshold)."
+        )
+    else:
+        best_sharpe = best["portfolio_metrics"].get("sharpe")
+        sharpe_str = "N/A" if best_sharpe is None else f"{best_sharpe:.4f}"
+        print(
+            f"Best config ({args.strategy}, {args.split}): "
+            f"{trials.canonical_params(best['params'])} (portfolio Sharpe={sharpe_str})"
+        )
     return 0
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
     runs_dir = _resolve_runs_dir()
+    cfg = load_config(args.config)
 
-    params, err_code = _prepare_eval_args(args, runs_dir, allow_test=True)
+    params, err_code = _prepare_eval_args(args, runs_dir, allow_test=True, cfg=cfg)
     if err_code != 0 or params is None:
         return err_code
 
@@ -480,9 +683,9 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             if git_dirty is None
             else "git working tree has uncommitted changes"
         )
-        if args.split == "test" and not getattr(args, "allow_dirty", False):
+        if args.split in ("test", "holdout") and not getattr(args, "allow_dirty", False):
             print(
-                f"Error: refusing to run --split test because {reason}. "
+                f"Error: refusing to run --split {args.split} because {reason}. "
                 "Commit changes first, or pass --allow-dirty to override.",
                 file=sys.stderr,
             )
@@ -492,16 +695,17 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    cfg = load_config(args.config)
     val_cfg = {**validation.DEFAULT_VALIDATION_CFG, **(cfg.get("validation") or {})}
     seed = int(val_cfg["seed"])
     random_runs = int(val_cfg["random_runs"])
     cost_multipliers = [float(m) for m in val_cfg["cost_multipliers"]]
     param_shift = float(val_cfg["param_shift"])
     cb_thresholds = [float(t) for t in val_cfg["circuit_breaker_thresholds"]]
+    min_trades_inf = int(val_cfg.get("min_trades_inference", 0))
 
     symbols = list(cfg["market"]["symbols"])
     interval = cfg["market"].get("interval", "1d")
+    ppy = timeframe.periods_per_year(interval)
     fee = float(cfg["costs"]["fee_per_side"])
     slippage = float(cfg["costs"]["slippage_per_side"])
     initial = float(cfg["capital"]["initial_usdt"])
@@ -534,13 +738,15 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         slippage=slippage,
         loaded_data=loaded_data,
     )
-    ledger_path = runs_dir / "trials.jsonl"
+    lp = trials.ledger_path(interval, runs_dir=runs_dir)
     trials.record(
         strategy=args.strategy,
         params=params,
         split=args.split,
         sharpe_daily=trials.compute_sharpe_daily(base_res["portfolio_equity"]),
-        path=ledger_path,
+        num_trades=base_res["portfolio_metrics"].get("num_trades"),
+        interval=interval,
+        path=lp,
     )
 
     # 2. Buy & hold baseline on same split (recorded in ledger; configs_tried deduplicates)
@@ -558,9 +764,11 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         params={},
         split=args.split,
         sharpe_daily=trials.compute_sharpe_daily(bh_res["portfolio_equity"]),
-        path=ledger_path,
+        num_trades=bh_res["portfolio_metrics"].get("num_trades"),
+        interval=interval,
+        path=lp,
     )
-    n_tried = trials.configs_tried(path=ledger_path)
+    n_tried = trials.configs_tried(path=lp)
 
     # 3. Cost sensitivity (not recorded in ledger)
     cost_sensitivity: dict[str, dict] = {}
@@ -622,6 +830,88 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         base_res["portfolio_metrics"], neighbour_port_metrics
     )
 
+    # 4b. Timing sensitivity (not recorded in ledger)
+    is_subdaily = timeframe.interval_timedelta(interval) < pd.Timedelta(days=1)
+    timing_specs: list[tuple[str, str, int, pd.Timedelta | None]] = [
+        ("delay_1bar", "+1 bar execution delay", 1, None),
+        ("delay_2bar", "+2 bars execution delay", 2, None),
+    ]
+    if is_subdaily:
+        timing_specs.extend(
+            [
+                ("start_shift_1h", "Split start +1h", 0, pd.Timedelta(hours=1)),
+                ("start_shift_12h", "Split start +12h", 0, pd.Timedelta(hours=12)),
+            ]
+        )
+
+    base_pm = base_res["portfolio_metrics"]
+    timing_variants: list[dict] = []
+    for var_key, var_label, d_bars, s_off in timing_specs:
+        try:
+            v_res = backtest(
+                strategy=args.strategy,
+                params=params,
+                cfg=cfg,
+                split_name=args.split,
+                fee=fee,
+                slippage=slippage,
+                loaded_data=loaded_data,
+                signal_delay=d_bars,
+                start_offset=s_off,
+            )
+            v_pm = v_res["portfolio_metrics"]
+            v_ret = v_pm.get("total_return")
+            v_shp = v_pm.get("sharpe")
+            b_ret = base_pm.get("total_return")
+            b_shp = base_pm.get("sharpe")
+            timing_variants.append(
+                {
+                    "key": var_key,
+                    "label": var_label,
+                    "signal_delay": d_bars,
+                    "start_offset": str(s_off) if s_off is not None else None,
+                    "total_return": v_ret,
+                    "sharpe": v_shp,
+                    "num_trades": v_pm.get("num_trades"),
+                    "delta_return": (
+                        float(v_ret) - float(b_ret)
+                        if validation._is_finite_num(v_ret) and validation._is_finite_num(b_ret)
+                        else None
+                    ),
+                    "delta_sharpe": (
+                        float(v_shp) - float(b_shp)
+                        if validation._is_finite_num(v_shp) and validation._is_finite_num(b_shp)
+                        else None
+                    ),
+                }
+            )
+        except ValueError as exc:
+            timing_variants.append(
+                {
+                    "key": var_key,
+                    "label": var_label,
+                    "signal_delay": d_bars,
+                    "start_offset": str(s_off) if s_off is not None else None,
+                    "total_return": None,
+                    "sharpe": None,
+                    "num_trades": None,
+                    "delta_return": None,
+                    "delta_sharpe": None,
+                    "error": str(exc),
+                }
+            )
+
+    timing_sensitivity = {
+        "interval": interval,
+        "is_subdaily": is_subdaily,
+        "base": {
+            "total_return": base_pm.get("total_return"),
+            "sharpe": base_pm.get("sharpe"),
+            "num_trades": base_pm.get("num_trades"),
+        },
+        "variants": timing_variants,
+    }
+
     # 5. Random baseline per coin
     rng = np.random.default_rng(seed)
     random_baseline_summary: dict[str, dict] = {}
@@ -636,6 +926,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             initial=initial,
             n_runs=random_runs,
             rng=rng,
+            periods_per_year=ppy,
         )
         random_baseline_summary[sym] = {
             "n_runs": rb["n_runs"],
@@ -704,6 +995,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         base_res["symbol_equities"],
         bh_res["symbol_equities"],
         initial=initial,
+        periods_per_year=ppy,
     )
 
     # 7. Yearly tables
@@ -753,15 +1045,23 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             )
         )
 
-    # 9. Phase 3b statistical inference (bootstrap CIs, Deflated Sharpe Ratio, PBO & Pooled PBO)
+    # 9. Statistical inference (bootstrap CIs, DSR, PBO, pooled PBO, SPA/Holm)
     pbo_matrix: np.ndarray | None = None
     pbo_note: str | None = None
+    pbo_n_excluded = 0
     pbo_pooled_matrix: np.ndarray | None = None
     pbo_pooled_note: str | None = None
+    pbo_pooled_n_excluded = 0
+    mt_excess_matrix: np.ndarray | None = None
+    mt_n_excluded = 0
+    mt_evaluated_idx: int | None = None
+    mt_note: str | None = None
+
     strategies_cfg = cfg.get("strategies") or {}
     if args.strategy == "buy_hold":
         pbo_note = "Not applicable (buy_hold or no parameter grid configured)."
         pbo_pooled_note = "Not applicable for buy_hold."
+        mt_note = "Not applicable for buy_hold."
     else:
         active_ret_cols: list[pd.Series] = []
         all_ret_cols: list[pd.Series] = []
@@ -784,8 +1084,13 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                     slippage=slippage,
                     loaded_data=loaded_data,
                 )
-                eq = g_res["portfolio_equity"].astype("float64")
-                r_col = eq.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan)
+                g_trades = int(g_res["portfolio_metrics"].get("num_trades") or 0)
+                if g_trades < min_trades_inf:
+                    pbo_pooled_n_excluded += 1
+                    if strat_name == args.strategy:
+                        pbo_n_excluded += 1
+                    continue
+                r_col = validation.daily_returns(g_res["portfolio_equity"])
                 col_series = r_col.rename(f"{strat_name}_{idx_cfg}")
                 all_ret_cols.append(col_series)
                 if strat_name == args.strategy:
@@ -794,20 +1099,83 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         if not strategies_cfg.get(args.strategy):
             pbo_note = "Not applicable (buy_hold or no parameter grid configured)."
         elif len(active_ret_cols) < 2:
-            pbo_note = "Fewer than 2 valid grid configurations for PBO."
+            if pbo_n_excluded > 0:
+                pbo_note = (
+                    f"Fewer than 2 valid grid configurations for PBO after excluding "
+                    f"{pbo_n_excluded} with < {min_trades_inf} trades."
+                )
+            else:
+                pbo_note = "Fewer than 2 valid grid configurations for PBO."
         else:
             pbo_df = pd.concat(active_ret_cols, axis=1, join="inner").dropna(how="any")
             pbo_matrix = pbo_df.to_numpy(dtype=np.float64)
 
         if len(all_ret_cols) < 2:
-            pbo_pooled_note = (
-                "Fewer than 2 valid grid configurations across configured strategies for pooled PBO."
-            )
+            if pbo_pooled_n_excluded > 0:
+                pbo_pooled_note = (
+                    f"Fewer than 2 valid grid configurations across configured strategies for pooled PBO "
+                    f"after excluding {pbo_pooled_n_excluded} with < {min_trades_inf} trades."
+                )
+            else:
+                pbo_pooled_note = (
+                    "Fewer than 2 valid grid configurations across configured strategies for pooled PBO."
+                )
         else:
             pbo_pooled_df = pd.concat(all_ret_cols, axis=1, join="inner").dropna(how="any")
             pbo_pooled_matrix = pbo_pooled_df.to_numpy(dtype=np.float64)
 
-    ledger_entries = trials.load(path=ledger_path)
+        # Multiple testing (SPA / Holm) over all configured grids on the evaluated split
+        eval_cfg_key = (args.strategy, trials.canonical_params(params))
+        seen_mt_cfgs: set[tuple[str, str]] = set()
+        mt_kept_keys: list[tuple[str, str]] = []
+        mt_kept_cols: list[pd.Series] = []
+        for strat_name, strat_grid in strategies_cfg.items():
+            if strat_name == "buy_hold" or strat_name not in STRATEGIES or not strat_grid:
+                continue
+            grid_configs = expand_grid(strat_name, strat_grid)
+            for idx_cfg, g_params in enumerate(grid_configs):
+                cfg_key = (strat_name, trials.canonical_params(g_params))
+                if cfg_key in seen_mt_cfgs:
+                    continue
+                seen_mt_cfgs.add(cfg_key)
+                if cfg_key == eval_cfg_key:
+                    g_res = base_res
+                else:
+                    g_res = backtest(
+                        strategy=strat_name,
+                        params=g_params,
+                        cfg=cfg,
+                        split_name=args.split,
+                        fee=fee,
+                        slippage=slippage,
+                        loaded_data=loaded_data,
+                    )
+                g_trades = int(g_res["portfolio_metrics"].get("num_trades") or 0)
+                if g_trades < min_trades_inf:
+                    mt_n_excluded += 1
+                    continue
+                r_col = validation.daily_returns(g_res["portfolio_equity"])
+                mt_kept_keys.append(cfg_key)
+                mt_kept_cols.append(r_col.rename(f"mt_{len(mt_kept_cols)}"))
+
+        if mt_kept_cols:
+            bh_daily = validation.daily_returns(bh_res["portfolio_equity"]).rename("__bh__")
+            mt_df = pd.concat([bh_daily] + mt_kept_cols, axis=1, join="inner").dropna(how="any")
+            bh_arr = mt_df["__bh__"].to_numpy(dtype=np.float64)[:, None]
+            strat_cols = [s.name for s in mt_kept_cols]
+            mt_excess_matrix = mt_df[strat_cols].to_numpy(dtype=np.float64) - bh_arr
+            if eval_cfg_key in mt_kept_keys:
+                mt_evaluated_idx = mt_kept_keys.index(eval_cfg_key)
+        else:
+            if mt_n_excluded > 0:
+                mt_note = (
+                    f"No grid configurations met min_trades_inference={min_trades_inf} "
+                    f"on split {args.split!r}."
+                )
+            else:
+                mt_note = "No parameter grids configured for multiple-testing adjustment."
+
+    ledger_entries = trials.load(path=lp)
     stats_result = validation.statistics_section(
         base_res=base_res,
         bh_res=bh_res,
@@ -819,6 +1187,13 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         pbo_pooled_note=pbo_pooled_note,
         cfg=val_cfg,
         rng=np.random.default_rng(seed),
+        pbo_n_excluded=pbo_n_excluded,
+        pbo_pooled_n_excluded=pbo_pooled_n_excluded,
+        mt_excess_matrix=mt_excess_matrix,
+        mt_n_excluded=mt_n_excluded,
+        mt_evaluated_idx=mt_evaluated_idx,
+        mt_note=mt_note,
+        mt_rng=np.random.default_rng(seed + 1),
     )
 
     # 10. Spec Section 10 criteria
@@ -858,6 +1233,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             "strategy": args.strategy,
             "params": params,
             "split": args.split,
+            "interval": interval,
+            "periods_per_year": ppy,
             "symbols": symbols,
             "seed": seed,
             "random_runs": random_runs,
@@ -877,6 +1254,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 "collapsed_per_coin": collapsed_per_coin,
                 "collapsed_portfolio": collapsed_portfolio,
             },
+            "timing_sensitivity": timing_sensitivity,
             "random_baseline": random_baseline_summary,
             "yearly": {
                 "per_coin": yearly_per_coin,
@@ -917,6 +1295,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
     if args.split == "test":
         record_test_lock(args.strategy, params, runs_dir=runs_dir)
+    elif args.split == "holdout":
+        record_holdout_lock(args.strategy, interval, params, cfg, runs_dir=runs_dir)
 
     print(f"Validation run written to {run_dir}")
     print(f"Verdict ({args.split}): {criteria_result['verdict']}")
@@ -928,8 +1308,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crypto_bt", description="Crypto strategy backtester")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    p_dl = subparsers.add_parser("download", help="Download and validate Binance 1d klines")
+    p_dl = subparsers.add_parser("download", help="Download and validate Binance klines")
     p_dl.add_argument("--config", default=DEFAULT_CONFIG, help="Path to YAML config file")
+    p_dl.add_argument(
+        "--use-cache",
+        action="store_true",
+        default=False,
+        help="Re-process cached raw JSON files without hitting the network",
+    )
     p_dl.set_defaults(func=_cmd_download)
 
     p_run = subparsers.add_parser("run", help="Run a backtest on a split")
@@ -942,7 +1328,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--split",
         required=True,
-        choices=["train", "validation", "test"],
+        choices=["train", "validation", "test", "holdout"],
         help="Data split to evaluate",
     )
     p_run.add_argument("--config", default=DEFAULT_CONFIG, help="Path to YAML config file")
@@ -955,7 +1341,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--i-know-test-runs-once",
         action="store_true",
         default=False,
-        help="Required acknowledgement to unlock --split test",
+        help="Required acknowledgement to unlock --split test/holdout",
     )
     p_run.set_defaults(func=_cmd_run)
 
@@ -970,7 +1356,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--split",
         required=True,
         choices=["train", "validation"],
-        help="Data split to evaluate (test is not allowed)",
+        help="Data split to evaluate (test/holdout is not allowed)",
     )
     p_sweep.add_argument("--config", default=DEFAULT_CONFIG, help="Path to YAML config file")
     p_sweep.set_defaults(func=_cmd_sweep)
@@ -993,7 +1379,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument(
         "--split",
         required=True,
-        choices=["train", "validation", "test"],
+        choices=["train", "validation", "test", "holdout"],
         help="Data split to evaluate",
     )
     p_val.add_argument("--config", default=DEFAULT_CONFIG, help="Path to YAML config file")
@@ -1001,13 +1387,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--i-know-test-runs-once",
         action="store_true",
         default=False,
-        help="Required acknowledgement to unlock --split test",
+        help="Required acknowledgement to unlock --split test/holdout",
     )
     p_val.add_argument(
         "--allow-dirty",
         action="store_true",
         default=False,
-        help="Allow running --split test with uncommitted changes or unknown git status",
+        help="Allow running --split test/holdout with uncommitted changes or unknown git status",
     )
     p_val.set_defaults(func=_cmd_validate)
 

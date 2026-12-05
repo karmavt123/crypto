@@ -12,20 +12,46 @@ import pandas as pd
 DEFAULT_LEDGER_PATH = Path("runs") / "trials.jsonl"
 
 
+def ledger_path(interval: str = "1d", runs_dir: str | Path = Path("runs")) -> Path:
+    """Return ledger JSONL path for interval ('trials.jsonl' for 1d, else 'trials_<interval>.jsonl')."""
+    base = Path(runs_dir)
+    if interval == "1d":
+        return base / "trials.jsonl"
+    return base / f"trials_{interval}.jsonl"
+
+
 def canonical_params(params: dict | None) -> str:
     """Return canonical JSON representation of strategy params for deduplication."""
     return json.dumps(params or {}, sort_keys=True, separators=(",", ":"))
 
 
+def _resample_daily_if_subdaily(equity: pd.Series) -> pd.Series:
+    """Resample sub-daily DatetimeIndex equity to daily (last per UTC day); unchanged otherwise."""
+    eq = equity.astype("float64")
+    if isinstance(eq.index, pd.DatetimeIndex) and len(eq) >= 2:
+        diffs = eq.index.to_series().diff().iloc[1:]
+        min_step = diffs.min()
+        if pd.notna(min_step) and min_step < pd.Timedelta(days=1):
+            idx = eq.index
+            eq_utc = eq.copy()
+            if idx.tz is None:
+                eq_utc.index = idx.tz_localize("UTC")
+            else:
+                eq_utc.index = idx.tz_convert("UTC")
+            return eq_utc.resample("1D").last().dropna()
+    return eq
+
+
 def compute_sharpe_daily(equity: pd.Series) -> float | None:
     """Compute non-annualised daily Sharpe (mean / std, ddof=1) of an equity curve.
 
-    Returns None when fewer than 2 daily returns exist or standard deviation is
-    zero / non-finite.
+    Sub-daily DatetimeIndex curves are resampled to daily (last value per UTC day)
+    before computing returns; daily curves are unchanged. Returns None when fewer
+    than 2 daily returns exist or standard deviation is zero / non-finite.
     """
-    if len(equity) < 3:
+    eq = _resample_daily_if_subdaily(equity)
+    if len(eq) < 3:
         return None
-    eq = equity.astype("float64")
     daily_returns = eq.pct_change(fill_method=None).dropna()
     if len(daily_returns) < 2:
         return None
@@ -47,10 +73,13 @@ def record(
     sharpe_daily: float | None,
     path: str | Path | None = None,
     timestamp: datetime | None = None,
+    num_trades: int | None = None,
+    interval: str | None = None,
 ) -> dict:
     """Append a single evaluated configuration to the JSONL ledger."""
-    ledger_path = Path(path) if path is not None else DEFAULT_LEDGER_PATH
-    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    eff_interval = interval if interval is not None else "1d"
+    lp = Path(path) if path is not None else ledger_path(eff_interval)
+    lp.parent.mkdir(parents=True, exist_ok=True)
 
     now_utc = timestamp or datetime.now(timezone.utc)
     if now_utc.tzinfo is None:
@@ -71,19 +100,21 @@ def record(
         "params": dict(params) if params is not None else {},
         "split": split,
         "sharpe_daily": sd,
+        "num_trades": int(num_trades) if num_trades is not None else None,
+        "interval": eff_interval,
     }
-    with open(ledger_path, "a", encoding="utf-8") as f:
+    with open(lp, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, sort_keys=True) + "\n")
     return entry
 
 
-def load(path: str | Path | None = None) -> list[dict]:
+def load(path: str | Path | None = None, interval: str = "1d") -> list[dict]:
     """Load all trial entries from the JSONL ledger (empty list if missing)."""
-    ledger_path = Path(path) if path is not None else DEFAULT_LEDGER_PATH
-    if not ledger_path.exists():
+    lp = Path(path) if path is not None else ledger_path(interval)
+    if not lp.exists():
         return []
     entries: list[dict] = []
-    with open(ledger_path, "r", encoding="utf-8") as f:
+    with open(lp, "r", encoding="utf-8") as f:
         for line in f:
             stripped = line.strip()
             if not stripped:
@@ -92,9 +123,9 @@ def load(path: str | Path | None = None) -> list[dict]:
     return entries
 
 
-def configs_tried(path: str | Path | None = None) -> int:
+def configs_tried(path: str | Path | None = None, interval: str = "1d") -> int:
     """Count distinct (strategy, canonical params JSON) pairs across the ledger."""
-    entries = load(path=path)
+    entries = load(path=path, interval=interval)
     seen: set[tuple[str, str]] = set()
     for entry in entries:
         seen.add((str(entry["strategy"]), canonical_params(entry.get("params"))))

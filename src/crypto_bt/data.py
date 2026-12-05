@@ -1,4 +1,4 @@
-"""Download, normalize, validate, and load daily Binance kline data."""
+"""Download, normalize, validate, and load Binance kline data."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import requests
+
+from crypto_bt import timeframe
 
 KLINES_URL = "https://data-api.binance.vision/api/v3/klines"
 DATA_DIR = Path("data")
@@ -110,8 +112,57 @@ def normalize_klines(raw_rows: list[list], now: datetime | None = None) -> pd.Da
     return df
 
 
-def validate(df: pd.DataFrame) -> None:
-    """Validate daily OHLCV DataFrame; raise ValueError on any integrity violation."""
+def fill_gaps(df: pd.DataFrame, interval: str) -> pd.DataFrame:
+    """Fill missing bars with flat candles (o=h=l=c=prev close, volume=0) and add bool ``filled`` column."""
+    expected_step = timeframe.interval_timedelta(interval)
+    if df.empty:
+        out = df.copy()
+        out["filled"] = pd.Series(dtype="bool", index=out.index)
+        return out
+
+    if not isinstance(df.index, pd.DatetimeIndex):
+        raise ValueError("Index must be a DatetimeIndex")
+    if df.index.has_duplicates:
+        dups = df.index[df.index.duplicated()].unique()
+        dup_str = ", ".join(str(d) for d in dups[:10])
+        raise ValueError(f"Duplicate index timestamps detected: {dup_str}")
+    if not df.index.is_monotonic_increasing:
+        raise ValueError("Index is not sorted in ascending order")
+
+    full_index = pd.date_range(df.index[0], df.index[-1], freq=expected_step)
+    if not df.index.isin(full_index).all():
+        bad_ts = df.index[~df.index.isin(full_index)][:5]
+        bad_str = ", ".join(str(t) for t in bad_ts)
+        raise ValueError(f"Timestamps not aligned to {interval} grid: {bad_str}")
+
+    is_missing = ~full_index.isin(df.index)
+    out = df.reindex(full_index)
+    out.index.name = "open_time"
+
+    if is_missing.any():
+        prev_close = out["close"].ffill()
+        for col in ("open", "high", "low", "close"):
+            out.loc[is_missing, col] = prev_close.loc[is_missing]
+        out.loc[is_missing, "volume"] = 0.0
+        if "quote_volume" in out.columns:
+            out.loc[is_missing, "quote_volume"] = 0.0
+        if "trades" in out.columns:
+            out.loc[is_missing, "trades"] = 0
+
+    for col in ("open", "high", "low", "close", "volume"):
+        out[col] = out[col].astype("float64")
+    if "quote_volume" in out.columns:
+        out["quote_volume"] = out["quote_volume"].astype("float64")
+    if "trades" in out.columns:
+        out["trades"] = out["trades"].astype("int64")
+    out["filled"] = pd.Series(is_missing, index=full_index, dtype="bool")
+    return out
+
+
+def validate(df: pd.DataFrame, interval: str = "1d") -> None:
+    """Validate OHLCV DataFrame for the given interval; raise ValueError on any integrity violation."""
+    expected_step = timeframe.interval_timedelta(interval)
+
     if df.empty:
         raise ValueError("DataFrame is empty")
 
@@ -132,30 +183,53 @@ def validate(df: pd.DataFrame) -> None:
 
     if len(df) > 1:
         diffs = df.index.to_series().diff().iloc[1:]
-        bad = diffs[diffs != pd.Timedelta(days=1)]
+        bad = diffs[diffs != expected_step]
         if not bad.empty:
             gaps: list[str] = []
             for ts, delta in bad.items():
                 prev_ts = ts - delta
-                if delta > pd.Timedelta(days=1):
-                    missing = pd.date_range(
-                        prev_ts + pd.Timedelta(days=1),
-                        ts - pd.Timedelta(days=1),
-                        freq="D",
-                    )
-                    if missing.empty:
-                        gaps.append(f"{prev_ts.isoformat()} -> {ts.isoformat()} (step: {delta})")
-                    elif len(missing) <= 5:
-                        missing_str = ", ".join(str(d.date()) for d in missing)
-                        gaps.append(f"{prev_ts.date()} -> {ts.date()} (missing: {missing_str})")
-                    else:
-                        missing_str = (
-                            f"{missing[0].date()}..{missing[-1].date()} ({len(missing)} days)"
+                if interval == "1d":
+                    if delta > expected_step:
+                        missing = pd.date_range(
+                            prev_ts + expected_step,
+                            ts - expected_step,
+                            freq="D",
                         )
-                        gaps.append(f"{prev_ts.date()} -> {ts.date()} (missing: {missing_str})")
+                        if missing.empty:
+                            gaps.append(f"{prev_ts.isoformat()} -> {ts.isoformat()} (step: {delta})")
+                        elif len(missing) <= 5:
+                            missing_str = ", ".join(str(d.date()) for d in missing)
+                            gaps.append(
+                                f"{prev_ts.date()} -> {ts.date()} (missing: {missing_str})"
+                            )
+                        else:
+                            missing_str = (
+                                f"{missing[0].date()}..{missing[-1].date()} ({len(missing)} days)"
+                            )
+                            gaps.append(
+                                f"{prev_ts.date()} -> {ts.date()} (missing: {missing_str})"
+                            )
+                    else:
+                        gaps.append(f"{prev_ts.isoformat()} -> {ts.isoformat()} (step: {delta})")
                 else:
-                    gaps.append(f"{prev_ts.isoformat()} -> {ts.isoformat()} (step: {delta})")
-            raise ValueError(f"Missing days / non-daily gaps found: {'; '.join(gaps)}")
+                    if delta > expected_step:
+                        missing = pd.date_range(
+                            prev_ts + expected_step,
+                            ts - expected_step,
+                            freq=expected_step,
+                        )
+                        if missing.empty:
+                            gaps.append(f"{prev_ts.isoformat()} -> {ts.isoformat()} (step: {delta})")
+                        else:
+                            gaps.append(
+                                f"{prev_ts.isoformat()} -> {ts.isoformat()} "
+                                f"(missing {len(missing)} bars)"
+                            )
+                    else:
+                        gaps.append(f"{prev_ts.isoformat()} -> {ts.isoformat()} (step: {delta})")
+            if interval == "1d":
+                raise ValueError(f"Missing days / non-daily gaps found: {'; '.join(gaps)}")
+            raise ValueError(f"Missing bars / non-{interval} gaps found: {'; '.join(gaps)}")
 
     ohlcv = df[list(REQUIRED_OHLCV_COLS)]
     if ohlcv.isna().any().any():
@@ -186,17 +260,27 @@ def download_symbol(
     interval: str = "1d",
     data_dir: Path = DATA_DIR,
     start_date: str = "2017-01-01",
+    use_cache: bool = False,
 ) -> pd.DataFrame:
-    """Download raw klines, cache JSON, normalize, validate, and save Parquet."""
-    rows = fetch_klines(symbol, interval=interval, start_date=start_date)
-
+    """Download raw klines (or reuse cached raw JSON), normalize, fill gaps if non-1d, validate, and save Parquet."""
     r_path = raw_path(symbol, interval=interval, data_dir=data_dir)
-    r_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(r_path, "w", encoding="utf-8") as f:
-        json.dump(rows, f)
+    if use_cache:
+        if not r_path.exists():
+            raise FileNotFoundError(
+                f"Cached raw file not found at {r_path}; run without --use-cache to download."
+            )
+        with open(r_path, "r", encoding="utf-8") as f:
+            rows = json.load(f)
+    else:
+        rows = fetch_klines(symbol, interval=interval, start_date=start_date)
+        r_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(r_path, "w", encoding="utf-8") as f:
+            json.dump(rows, f)
 
     df = normalize_klines(rows, now=datetime.now(timezone.utc))
-    validate(df)
+    if interval != "1d":
+        df = fill_gaps(df, interval=interval)
+    validate(df, interval=interval)
 
     p_path = processed_path(symbol, interval=interval, data_dir=data_dir)
     p_path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,5 +298,5 @@ def load(symbol: str, interval: str = "1d", data_dir: Path = DATA_DIR) -> pd.Dat
         else:
             df.index = df.index.tz_convert("UTC")
     df.index.name = "open_time"
-    validate(df)
+    validate(df, interval=interval)
     return df
