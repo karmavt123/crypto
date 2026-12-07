@@ -140,7 +140,7 @@ Vùng tốt nhất của `donchian` rất phẳng: hơn chục cấu hình có S
 - **`donchian` mới không qua**: danh mục thỏa điều kiện 1 đến 4, nhưng chỉ 2/5 đồng qua. BTC và SOL lỗ, BNB không hơn B&H.
 - **Phần lãi dồn vào XRP**: XRP đóng góp +46.5 điểm trên tổng +50.7 (khoảng 81% phần lãi của các đồng có lãi). Nếu đây là Holdout thì đã trượt h4.
 - Độ nhạy: chi phí ×0/×1/×2/×3 cho +55.8% / +50.7% / +45.7% / +40.9%. Trễ 1, 2, 3, 6 nến cho +57.1%, +60.8%, +55.9%, +56.1%. Dời mốc bắt đầu 1h và 12h cho +50.2%, +50.6%. Tham số lệch ±20% không sụp đổ ở danh mục.
-- **SPA khớp biến động:** p = 0.76 trên 126 cấu hình (9 bị loại vì dưới 20 lệnh). Holm không giữ lại cấu hình nào. Nay phép thử có thể bác bỏ, nhưng dữ liệu không đủ để bác bỏ.
+- **SPA khớp biến động:** p = 0.76 trên 126 cấu hình (9 bị loại vì dưới 20 lệnh). Holm không giữ lại cấu hình nào. Nay phép thử có thể bác bỏ, nhưng dữ liệu không đủ để bác bỏ. *Giới hạn:* hệ số khớp biến động tính một lần trên toàn mẫu Validation (dùng cả thông tin sau từng thời điểm). Chưa đo ảnh hưởng; chỉ cần ước lượng theo cửa sổ trượt nếu SPA trở thành tiêu chí quyết định (`v2_1_feedback.md` mục 3.3).
 - **Tầng thống kê:** "chưa đủ bằng chứng" cho cả 3. Khoảng tin cậy 95% của chênh lệch Sharpe so với B&H: `donchian` [−0.88, 1.08], `sma_cross` [−0.82, 0.77], `rsi_mr` [−1.24, 1.62].
 
 **So sánh `band`** (cùng chu kỳ, chỉ đổi `band`):
@@ -160,6 +160,10 @@ Vùng tốt nhất của `donchian` rất phẳng: hơn chục cấu hình có S
 `band` không cho lợi ích nhất quán: hướng tốt xấu đổi chiều giữa Train và Validation, chênh Sharpe trên Train chỉ cỡ 0.03. Với các luật chậm này, `band` chủ yếu bớt lệnh chứ không thêm lợi thế. **Không được** chọn lại `band` theo bảng này, vì cột Validation đã bị nhìn.
 
 **Kết luận v2.1:** **không chiến lược nào qua mục 10 trên Validation.** Kết quả "đáng xem xét tiếp" của v2 phụ thuộc vào cách chọn trong một lưới hẹp: khi lưới rộng hơn, cấu hình được chọn đổi và không còn qua. Đây là dấu hiệu kết quả v2 mong manh. Theo SPEC 8.1.1 quy tắc 2, không cấu hình nào đủ điều kiện sang Forward test.
+
+**Cách đọc số đồng qua** (`v2_1_feedback.md` mục 3.4): mỗi đồng là một lần qua hoặc trượt ngưỡng cứng, nên 1/5 hay 2/5 có thể đổi chỉ vì một đồng lệch nhẹ; với `donchian`, XRP chiếm +46.5 trong +50.7 điểm, tức kết quả gần như của một đồng. "Không chiến lược nào qua" nghĩa là **không có bằng chứng**, không có nghĩa là "có edge nhưng mong manh".
+
+**Run chính thức** (chạy lại trên commit sạch `4c2b1f7`, `git_dirty = False`, số giống hệt từng chữ số với các run trước đó vốn bị cờ dirty, `v2_1_feedback.md` mục 3.1): `runs/20261207T083214Z_donchian_validation_1h`, `runs/20261207T084902Z_sma_cross_validation_1h`, `runs/20261207T090429Z_rsi_mr_validation_1h`.
 
 ---
 
