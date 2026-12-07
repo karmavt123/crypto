@@ -493,7 +493,7 @@ Sau đó mới đến Holdout mềm với cổng 8.1.2. Mọi chỉ số thống
 
 ### 17.7 Kiểm thử phần mềm bổ sung
 
-- **Cắt cụt tại mọi nến quyết định:** dự đoán tại $t$ không đổi khi bỏ dữ liệu sau $t$ (bao gồm cả việc đặt lịch huấn luyện lại theo ngày tháng). Dùng khung hiện có ở `test_lookahead.py`.
+- **Cắt cụt:** dự đoán tại $t$ không đổi khi bỏ dữ liệu sau $t$ (bao gồm cả việc đặt lịch huấn luyện lại theo ngày tháng). Đặc trưng được kiểm ở **mọi** nến. Chiến lược `ml_walkforward` được kiểm ở các điểm cắt quanh mỗi lần huấn luyện lại; hai phần ghép lại đủ để kết luận (mô hình của tháng $M$ chỉ phụ thuộc dữ liệu đến $T$, đặc trưng tại $t$ chỉ phụ thuộc dữ liệu đến $t$). *(Làm rõ 2026-12-07 theo `v3_feedback.md` 3.2.)* Dùng khung hiện có ở `test_lookahead.py`.
 - **Cách ly nhãn:** với mỗi lần huấn luyện lại, không có hàng huấn luyện nào có $t+1+H > T$.
 - **Scaler:** thống kê chuẩn hóa chỉ tính từ đoạn huấn luyện (thử bằng cách đổi dữ liệu sau $T$ và kiểm tra mô hình không đổi).
 - **Căn nhãn:** nhãn tại $t$ đúng bằng dấu của $\text{open}_{t+1+H}/\text{open}_{t+1}-1$ (tự tính tay trên dữ liệu nhỏ).

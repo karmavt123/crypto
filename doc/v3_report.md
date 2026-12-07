@@ -77,7 +77,8 @@ Cả 8 cấu hình đều thua xa `donchian` ngay trong giai đoạn chọn. `hg
 | **Kết luận ML** | **không qua** | |
 
 **Các con số khác:**
-- **Đối chứng giá ngẫu nhiên:** Sharpe trung bình −0.32 (độ lệch chuẩn 0.68, 10 lần). Âm do phí, không có dấu hiệu rò rỉ.
+- **Đối chứng giá ngẫu nhiên:** Sharpe trung bình −0.32 (độ lệch chuẩn 0.68, 10 lần). Âm do phí, không có dấu hiệu rò rỉ. Sai số chuẩn khoảng 0.21 (0.68/√10), nên đối chứng này chỉ bắt được rò rỉ lớn, không loại được rò rỉ nhỏ (`v3_feedback.md` 3.4).
+- **Baseline ngẫu nhiên theo từng coin** (cùng số lệnh và tỷ lệ thời gian giữ vị thế, 1000 lần), phân vị lợi nhuận của mô hình: ETH 98.8%, BNB 97.0%, XRP 90.9%, SOL 73.5%, BTC 29.0%. Mô hình có vẻ tốt hơn việc vào ra ngẫu nhiên ở vài coin, nhưng năm coin tương quan mạnh nên không phải năm bằng chứng độc lập, và nó vẫn không hơn được mô hình học từ nhãn vô nghĩa (m3). Đối chứng xáo nhãn là phép thử mạnh hơn (`v3_feedback.md` 3.3).
 - **Chỉ số phân loại** (chẩn đoán): ROC-AUC gộp **0.516**, độ chính xác 51.1%. Bốn trong năm đồng có AUC dưới 0.5; chỉ XRP là 0.57.
 - **Lân cận trong lưới:** H = 24 cho +68.7% (Sharpe 1.26), nhưng vào 0.55 cho −6.8% (Sharpe 0.09). Kết quả rất nhạy với ngưỡng vào.
 - **Độ nhạy:** chi phí ×0/×1/×2/×3 cho +63.7% / +55.2% / +47.2% / +39.6%; hòa vốn ở khoảng 9.3 lần chi phí. Vào lệnh trễ 1/2/3/6 nến cho +56.1% / +52.4% / +55.1% / +45.4%.
