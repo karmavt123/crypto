@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import inspect
 import math
 import os
 from pathlib import Path
@@ -33,13 +35,49 @@ FEATURE_COLUMNS: tuple[str, ...] = (
     "vol_zscore_24_720",
 )
 
-# In-process memo keyed by (cache_dir, model, H, min_history_months, tz, full_df_hash) -> proba Series
-_PROBA_MEMO: dict[tuple[str | None, str, int, int, str, str], pd.Series] = {}
+# In-process memo keyed by (cache_dir, model, H, min_history_months, tz, full_df_hash, code fingerprint)
+_PROBA_MEMO: dict[tuple[str | None, str, int, int, str, str, str], pd.Series] = {}
 
 
 def clear_memo() -> None:
     """Clear the in-process walk-forward probability memo."""
     _PROBA_MEMO.clear()
+
+
+def _hash_sources(sources: list[str]) -> str:
+    """Return sha256 hex of a list of source strings (length-prefixed so boundaries matter)."""
+    h = hashlib.sha256()
+    for src in sources:
+        data = src.encode("utf-8")
+        h.update(len(data).to_bytes(8, "little"))
+        h.update(data)
+    return h.hexdigest()
+
+
+@functools.lru_cache(maxsize=1)
+def _code_sources_hash() -> str:
+    # Only the source hash is cached (getsource reads files); constants are re-read per call.
+    funcs = (features, labels, build_model, training_mask, _filled_bool_array)
+    return _hash_sources([inspect.getsource(f) for f in funcs])
+
+
+def ml_code_fingerprint() -> str:
+    """Return a 12-hex fingerprint of the ML code and library versions, used in cache keys."""
+    try:
+        import sklearn
+
+        sk_version = str(sklearn.__version__)
+    except Exception:
+        sk_version = "no-sklearn"
+    parts = [
+        _code_sources_hash(),
+        repr(tuple(FEATURE_COLUMNS)),
+        repr(int(MIN_TRAIN_ROWS)),
+        sk_version,
+        str(np.__version__),
+        str(pd.__version__),
+    ]
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
 
 
 def default_cache_dir() -> Path | None:
@@ -342,7 +380,8 @@ def walk_forward_proba(
 
     m_hashes, full_hash = month_chained_hashes(df)
     tz_key = str(df.index.tz)
-    memo_key = (cache_key, model, h_int, min_hist, tz_key, full_hash)
+    fingerprint = ml_code_fingerprint()
+    memo_key = (cache_key, model, h_int, min_hist, tz_key, full_hash, fingerprint)
     cached_series = _PROBA_MEMO.get(memo_key)
     if cached_series is not None:
         return cached_series.copy()
@@ -372,7 +411,7 @@ def walk_forward_proba(
             # Local probability cache (.npy float64, allow_pickle=False); do not load untrusted files.
             cache_file = (
                 cache_root
-                / f"{model}_H{h_int}_m{min_hist}"
+                / f"{model}_H{h_int}_m{min_hist}_{fingerprint}"
                 / f"{t_utc:%Y%m}_{month_hash[:16]}.npy"
             )
             if cache_file.exists():

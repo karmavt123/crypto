@@ -339,7 +339,7 @@ def test_disk_cache_hits_env_var_and_append_key_stability(
     p_on = ml.walk_forward_proba(df_may, "logit_l2", H=24, min_history_months=1, cache_dir=cache_dir)
     pd.testing.assert_series_equal(p_off, p_on)
 
-    subdir = cache_dir / "logit_l2_H24_m1"
+    subdir = cache_dir / f"logit_l2_H24_m1_{ml.ml_code_fingerprint()}"
     may_files = sorted(p.name for p in subdir.glob("*.npy"))
     assert len(may_files) == 4  # Feb, Mar, Apr, May
     for fname in may_files:
@@ -1133,3 +1133,49 @@ def test_ml_controls_and_validate_end_to_end_tiny(
     assert "ml_criteria" not in v_ho
     assert "holdout_gate" in v_ho["criteria"]
     assert "ml_diagnostics" in v_ho
+
+
+# --- post-v3 fixes (v3 feedback 3.1 and 3.4) ---
+
+
+def test_ml_code_fingerprint_stable_and_sensitive(monkeypatch: pytest.MonkeyPatch) -> None:
+    fp = ml.ml_code_fingerprint()
+    assert fp == ml.ml_code_fingerprint()
+    assert len(fp) == 12
+    monkeypatch.setattr(ml, "MIN_TRAIN_ROWS", ml.MIN_TRAIN_ROWS + 1)
+    fp_rows = ml.ml_code_fingerprint()
+    assert fp_rows != fp
+    monkeypatch.setattr(ml, "FEATURE_COLUMNS", ml.FEATURE_COLUMNS + ("fake_col",))
+    assert ml.ml_code_fingerprint() not in (fp, fp_rows)
+
+
+def test_hash_sources_sensitive_to_content() -> None:
+    a = ml._hash_sources(["def f():\n    return 1\n", "x"])
+    assert a == ml._hash_sources(["def f():\n    return 1\n", "x"])
+    assert a != ml._hash_sources(["def f():\n    return 2\n", "x"])
+    assert ml._hash_sources(["ab", "c"]) != ml._hash_sources(["a", "bc"])
+
+
+def test_cache_dir_includes_fingerprint_and_changes_with_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    df = _make_hourly_ohlcv(seed=11)
+    cache_dir = tmp_path / "ml_cache"
+    p1 = ml.walk_forward_proba(df, model="logit_l2", H=6, min_history_months=1, cache_dir=cache_dir)
+    fp1 = ml.ml_code_fingerprint()
+    dirs1 = sorted(d.name for d in cache_dir.iterdir())
+    assert dirs1 == [f"logit_l2_H6_m1_{fp1}"]
+    files1 = sorted((cache_dir / dirs1[0]).glob("*.npy"))
+    assert files1
+    mtimes = {f: f.stat().st_mtime_ns for f in files1}
+
+    ml.clear_memo()
+    monkeypatch.setattr(ml, "MIN_TRAIN_ROWS", ml.MIN_TRAIN_ROWS + 1)
+    fp2 = ml.ml_code_fingerprint()
+    p2 = ml.walk_forward_proba(df, model="logit_l2", H=6, min_history_months=1, cache_dir=cache_dir)
+    dirs2 = sorted(d.name for d in cache_dir.iterdir())
+    assert dirs2 == sorted([f"logit_l2_H6_m1_{fp1}", f"logit_l2_H6_m1_{fp2}"])
+    assert sorted((cache_dir / f"logit_l2_H6_m1_{fp2}").glob("*.npy"))
+    # Old cache kept, untouched
+    assert {f: f.stat().st_mtime_ns for f in files1} == mtimes
+    pd.testing.assert_series_equal(p1, p2)
