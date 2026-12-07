@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from crypto_bt import data, engine, metrics, ml, portfolio, report, timeframe, trials, validation
+from crypto_bt import data, engine, forward, metrics, ml, portfolio, report, timeframe, trials, validation
 from crypto_bt.strategies import STRATEGIES, expand_grid
 
 DEFAULT_CONFIG = "configs/default.yaml"
@@ -2035,6 +2035,45 @@ def _cmd_ml_controls(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_forward_init(args: argparse.Namespace) -> int:
+    try:
+        state = forward.init(registry_path=args.registry, forward_dir=args.dir)
+    except (RuntimeError, ValueError, FileNotFoundError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Forward test initialized at {args.dir} "
+        f"(t0={state['t0_utc']}, registry_sha256={state['registry_sha256'][:12]}, "
+        f"symbols={len(state['symbols'])})"
+    )
+    return 0
+
+
+def _cmd_forward_update(args: argparse.Namespace) -> int:
+    try:
+        statuses = forward.update(registry_path=args.registry, forward_dir=args.dir)
+    except (RuntimeError, ValueError, FileNotFoundError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    for s in statuses:
+        extra = f" ({s['error']})" if s.get("error") else ""
+        print(
+            f"{s['symbol']}: {s['status']} new_bars={s['new_bars']} "
+            f"filled_new={s['filled_new']} last_bar={s['last_bar']}{extra}"
+        )
+    return 1 if any(s.get("status") == "error" for s in statuses) else 0
+
+
+def _cmd_forward_report(args: argparse.Namespace) -> int:
+    try:
+        _, report_data = forward.report(registry_path=args.registry, forward_dir=args.dir)
+    except (RuntimeError, ValueError, FileNotFoundError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(report_data["report_md_path"])
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crypto_bt", description="Crypto strategy backtester")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2159,6 +2198,54 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override number of random-walk runs (default: validation.random_walk_runs or 10)",
     )
     p_ctrl.set_defaults(func=_cmd_ml_controls)
+
+    p_finit = subparsers.add_parser(
+        "forward-init",
+        help="Initialize forward-test workspace and lock registry (SPEC 18.3)",
+    )
+    p_finit.add_argument(
+        "--registry",
+        default="configs/forward_registry.yaml",
+        help="Path to forward registry YAML file",
+    )
+    p_finit.add_argument(
+        "--dir",
+        default="data/forward",
+        help="Forward-test data directory (default: data/forward)",
+    )
+    p_finit.set_defaults(func=_cmd_forward_init)
+
+    p_fupd = subparsers.add_parser(
+        "forward-update",
+        help="Fetch newly closed candles and log forward-test signals (SPEC 18.3)",
+    )
+    p_fupd.add_argument(
+        "--registry",
+        default="configs/forward_registry.yaml",
+        help="Path to forward registry YAML file",
+    )
+    p_fupd.add_argument(
+        "--dir",
+        default="data/forward",
+        help="Forward-test data directory (default: data/forward)",
+    )
+    p_fupd.set_defaults(func=_cmd_forward_update)
+
+    p_frep = subparsers.add_parser(
+        "forward-report",
+        help="Generate forward-test Markdown and JSON reports (SPEC 18.4)",
+    )
+    p_frep.add_argument(
+        "--registry",
+        default="configs/forward_registry.yaml",
+        help="Path to forward registry YAML file",
+    )
+    p_frep.add_argument(
+        "--dir",
+        default="data/forward",
+        help="Forward-test data directory (default: data/forward)",
+    )
+    p_frep.set_defaults(func=_cmd_forward_report)
 
     return parser
 

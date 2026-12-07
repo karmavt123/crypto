@@ -524,3 +524,78 @@ Thư viện: thêm `scikit-learn` như phụ thuộc tùy chọn (`pip install -
 | 6 | Ngưỡng m5 (60 lệnh mỗi đồng mỗi năm) | Giữ làm điểm khởi đầu, sửa được **trước** khi chạy Validation (m4 đã bỏ) |
 
 **Đã duyệt (2026-12-07):** Khoa đồng ý các mặc định 1 đến 6, cùng các chỉnh sửa ghi "chốt 2026-12-07" ở trên (`early_stopping=False` và bỏ m4, số lần xáo nhãn, cache dự đoán trên đĩa, nến bị lấp, báo cáo exposure, số N).
+
+---
+
+## 18. Forward test chạy thời gian thực, chỉ ghi tín hiệu (đề xuất 2026-12-07, **đã duyệt 2026-12-07**, theo các mặc định ở 18.8)
+
+### 18.1 Mục tiêu và vì sao làm ngay
+
+Sau v1 đến v3, toàn bộ dữ liệu lịch sử đã bị nhìn nhiều lần, nên bằng chứng độc lập duy nhất còn lại là **dữ liệu chưa xảy ra**. Dữ liệu đó chỉ tích lũy được theo thời gian thật, nên mỗi tuần chờ là mất một tuần. Mục 18 dựng một bộ ghi chạy hằng giờ trên laptop: lấy nến mới, tính tín hiệu của một danh sách **đã đăng ký trước**, và ghi lại. **Không đặt lệnh, không cần API key** (chỉ dùng dữ liệu công khai). Đây cũng là bộ khung kỹ thuật sẽ tái dùng cho v5.
+
+Mức kỳ vọng phải nói rõ ngay:
+- Forward 3 tháng (SPEC 8.1.1, luật 3) là **cổng loại bớt**, không phải bằng chứng. Luật chậm chỉ có khoảng 8 lệnh trong 3 tháng. Theo bảng mục 8.3, để phân biệt Sharpe cỡ 0.5 đến 0.9 với may rủi cần nhiều năm dữ liệu, nên "đủ bằng chứng" có thể mất 1 đến 2 năm. Đây là thực tế của việc kiểm chứng, không phải do công cụ chậm.
+- Kết quả có thể là "không có chiến lược nào đáng tin", và đó là kết quả hợp lệ.
+
+### 18.2 Danh sách đăng ký trước (registry)
+
+File `configs/forward_registry.yaml`, commit trước khi bắt đầu, **không sửa** sau đó (muốn thêm hay đổi là một registry mới với đồng hồ mới):
+
+| ID | Chiến lược | Cấu hình đóng băng | Ghi chú |
+|---|---|---|---|
+| `bh` | Buy and hold | không | Baseline và benchmark |
+| `donchian_v21` | `donchian` | 720, 336, band 0 (1h, `configs/v2_1h.yaml`) | Chọn trên Train ở v2.1. Trượt mục 10 trên Validation |
+| `sma_v21` | `sma_cross` | 24, 1200, band 1% (1h) | Như trên |
+| `rsi_v21` | `rsi_mr` | 24, 25, 50 (1h) | Như trên |
+| `ml_v3` | `ml_walkforward` | `logit_l2`, H 168, vào 0.60, ra 0.50 (`configs/v3_ml.yaml`) | Trượt m3 ở v3 |
+
+Cả bốn chiến lược đều **chưa đủ điều kiện** vào Forward chính thức theo SPEC 8.1.1 luật 2 (không cái nào qua mục 10 trên Validation). Vì vậy tất cả được ghi với nhãn **"thông tin, không phải cổng"**. Chúng được đưa vào chỉ để có dữ liệu thật về việc chúng hành xử ra sao ngoài mẫu, đặc biệt là câu hỏi "lãi nhờ đứng ngoài thị trường hay nhờ tín hiệu". Số chiến lược đã đăng ký (**N = 4**, không tính `bh`) được đưa vào mọi điều chỉnh nhiều phép thử khi đọc kết quả.
+
+Quy tắc đọc trước: kết quả **không** được dùng để chọn một chiến lược trong bốn rồi coi nó là "đã thắng". Chỉ khi một cấu hình qua cổng 8.1.2 **và** vượt buy and hold cùng độ biến động với khoảng tin cậy chặn dưới dương **và** (nếu là cấu hình mới) đã được đăng ký đúng quy trình, nó mới được đề xuất sang v5.
+
+### 18.3 Dữ liệu và thời điểm bắt đầu
+
+- **Thư mục dữ liệu riêng** `data/forward/` (nằm ngoài `data/processed/`, cùng được git bỏ qua). **Không bao giờ** ghi đè `data/processed/`, vì hash dữ liệu của các run cũ và đối chứng v3 dựa vào đó.
+- **Khởi tạo** (`forward-init`): sao chép lịch sử nến giờ hiện có (đến 2026-12-04 hoặc hơn) vào `data/forward/`, ghi `registry_sha256`, commit hash của code, và thời điểm bắt đầu $T_0$ (UTC, làm tròn lên giờ kế tiếp). Chỉ các nến có `open_time` $\ge T_0$ thuộc Forward. Phần lịch sử trước đó chỉ làm khởi động cho chỉ báo và huấn luyện ML.
+- **Cập nhật** (`forward-update`): lấy các nến đã đóng mới nhất của 5 đồng bằng cùng nguồn Binance (`fetch_klines` rồi `normalize_klines` rồi `fill_gaps` rồi `validate`), nối vào `data/forward/`, **không bao giờ dùng nến chưa đóng**. Lệnh phải **lặp lại được** (chạy hai lần liên tiếp không đổi gì) và **bù được khoảng trống** (laptop ngủ, mất mạng: lần chạy sau lấy hết các nến thiếu).
+- **Nguồn sự thật là chuỗi nến.** Vì tín hiệu tại nến $t$ chỉ phụ thuộc dữ liệu đến $t$ (đã kiểm bằng test cắt cụt), tín hiệu và đường tiền giả định luôn tính lại được từ chuỗi nến, kể cả khi lỡ một số lần chạy. `signals.jsonl` chỉ là nhật ký kiểm toán (dấu thời gian chạy, nến mới, vị thế mục tiêu từng chiến lược, commit hash).
+- **Từ chối chạy** nếu `registry_sha256` hiện tại khác giá trị đã ghi lúc khởi tạo, hoặc nếu thấy khoảng trống dài hơn ngưỡng đã định (khi đó ghi cảnh báo và vẫn bù nến thiếu nếu nguồn còn có).
+
+### 18.4 Mô phỏng và báo cáo
+
+- **Mô phỏng:** dùng đúng `engine` hiện có, cùng phí 0.10% và trượt giá 0.05% mỗi chiều, vốn 1,000 USDT mỗi đồng, trên đoạn $\ge T_0$. Vị thế đầu tiên là phẳng; nếu tín hiệu đang là mua thì vào ở giá mở của nến kế tiếp, trả phí như thường.
+- **Báo cáo** (`forward-report`, chạy tay hoặc theo lịch): với mỗi ID đã đăng ký và `bh`: số ngày đã trôi qua trên 92 ngày cần, lợi nhuận, Sharpe (gộp theo ngày), sụt tối đa, thời gian giữ vị thế, số lệnh, và cổng h1 đến h4 (SPEC 8.1.2). Từ ngày thứ 92 trở đi thêm khoảng tin cậy bootstrap của chênh lệch với buy and hold cùng độ biến động. Mỗi bảng ghi rõ **"thông tin, không phải cổng"** và N = 4.
+- Báo cáo luôn kèm cảnh báo "mẫu nhỏ" khi dưới 30 lệnh.
+
+### 18.5 Chạy hằng giờ trên laptop
+
+Giống `newslog`: Task Scheduler gọi `python -m crypto_bt forward-update` mỗi giờ (đề xuất phút thứ 10, để nến vừa đóng đã có trên sàn). Laptop tắt hoặc ngủ thì lần sau tự bù. Không cần máy luôn bật ở bước này; khi lên v5 (bot thật) mới cần máy hoặc VPS luôn bật.
+
+### 18.6 Kiểm thử phần mềm bổ sung
+
+- **Lặp lại được:** hai lần `forward-update` liên tiếp (dữ liệu không đổi) cho cùng kết quả, không nối trùng nến.
+- **Chỉ dùng nến đã đóng:** dữ liệu giả có nến cuối chưa đóng thì nến đó bị bỏ.
+- **Bù khoảng trống:** bỏ vài lần chạy giữa chừng, kết quả sau khi bù bằng đúng kết quả chạy liên tục.
+- **Không look-ahead:** cắt chuỗi nến tại bất kỳ điểm nào thì vị thế mục tiêu tại các nến trước điểm đó không đổi (dùng khung sẵn có).
+- **Registry bị khóa:** đổi registry sau khi khởi tạo thì `forward-update` từ chối chạy.
+- **Không ghi vào `data/processed/`:** test kiểm tra hash thư mục này không đổi sau khi chạy.
+- **Không dùng mạng trong test:** nguồn dữ liệu được truyền vào dưới dạng hàm giả (như `newslog`).
+
+### 18.7 Các bước làm
+
+| Bước | Nội dung | Ai |
+|---|---|---|
+| F1 | `forward.py`: khởi tạo, cập nhật, báo cáo, registry, nhật ký, test (18.6) | AI viết code, Claude xem lại |
+| F2 | Hướng dẫn Task Scheduler và chạy thử vài giờ | Khoa chạy, Claude đọc nhật ký |
+| F3 | Commit registry, chạy `forward-init`, bắt đầu đồng hồ | Khoa |
+| F4 | Đọc báo cáo định kỳ (đề xuất mỗi tháng), ghi vào `doc/forward_log.md` | Claude viết, Khoa duyệt |
+
+### 18.8 Quyết định cần Khoa chốt
+
+| # | Câu hỏi | Mặc định đề xuất |
+|---|---|---|
+| 1 | Danh sách đăng ký như 18.2 (4 chiến lược và `bh`) | Giữ nguyên, không thêm |
+| 2 | Có đưa `ml_v3` vào dù đã trượt m3 | Có, ghi "thông tin" |
+| 3 | Chạy trên laptop bằng Task Scheduler mỗi giờ | Có |
+| 4 | Báo cáo định kỳ mỗi tháng | Có |
+| 5 | Chạy Holdout một lần cho `donchian_v21` để nó đủ điều kiện vào Forward chính thức | **Không** (xem báo cáo v2.1); giữ nhãn "thông tin" |

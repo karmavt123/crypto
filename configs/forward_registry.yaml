@@ -1,0 +1,15 @@
+# Forward test registry (SPEC 18.2). Do NOT edit after forward-init: a change means a new registry and a new clock.
+registry_version: 1
+label: "information, not a gate"
+n_registered: 4          # excludes bh
+market: {symbols: [BTCUSDT, ETHUSDT, BNBUSDT, SOLUSDT, XRPUSDT], interval: 1h}
+costs: {fee_per_side: 0.001, slippage_per_side: 0.0005}
+capital: {initial_usdt: 1000}
+forward_days_required: 92
+max_gap_bars: 6
+entries:
+  - {id: bh,           strategy: buy_hold,       params: {}}
+  - {id: donchian_v21, strategy: donchian,       params: {n_entry: 720, n_exit: 336, band: 0.0}}
+  - {id: sma_v21,      strategy: sma_cross,      params: {fast: 24, slow: 1200, band: 0.01}}
+  - {id: rsi_v21,      strategy: rsi_mr,         params: {period: 24, buy_th: 25, sell_th: 50}}
+  - {id: ml_v3,        strategy: ml_walkforward, params: {model: logit_l2, H: 168, p_in: 0.6, p_out: 0.5}}
