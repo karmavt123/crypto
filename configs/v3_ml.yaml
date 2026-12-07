@@ -1,0 +1,42 @@
+market:
+  symbols: [BTCUSDT, ETHUSDT, BNBUSDT, SOLUSDT, XRPUSDT]
+  interval: 1h
+costs:
+  fee_per_side: 0.001
+  slippage_per_side: 0.0005
+capital:
+  initial_usdt: 1000
+split:
+  train_wf_start: "2022-01-01"
+  train_end: "2023-12-31"
+  validation_end: "2026-06-30"
+  holdout_end: "2026-12-04"
+  final_split: holdout
+strategies:
+  ml_walkforward:
+    model: [logit_l2, hgb]
+    H: [24, 168]
+    p_in: [0.55, 0.60]
+    p_out: [0.50]
+baseline:
+  strategy: donchian
+  params: {n_entry: 720, n_exit: 336, band: 0.0}
+validation:
+  seed: 42
+  random_runs: 1000
+  cost_multipliers: [0, 1, 2, 3]
+  param_shift: 0.2
+  circuit_breaker_thresholds: [0.20, 0.30, 0.40]
+  min_round_trips: 30
+  min_coins_pass: 3
+  min_trades_inference: 20
+  min_trades_select: 30
+  bootstrap_runs: 2000
+  bootstrap_mean_block: 20
+  pbo_blocks: 16
+  dsr_threshold: 0.95
+  ledger_name: trials_1h_v3.jsonl
+  project_ledgers: [trials_1h.jsonl]
+  selection_split: train_wf
+  shuffle_runs: {logit_l2: 100, hgb: 50}
+  max_trades_per_coin_year: 60

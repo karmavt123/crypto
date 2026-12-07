@@ -12,9 +12,15 @@ import pandas as pd
 DEFAULT_LEDGER_PATH = Path("runs") / "trials.jsonl"
 
 
-def ledger_path(interval: str = "1d", runs_dir: str | Path = Path("runs")) -> Path:
-    """Return ledger JSONL path for interval ('trials.jsonl' for 1d, else 'trials_<interval>.jsonl')."""
+def ledger_path(
+    interval: str = "1d",
+    runs_dir: str | Path = Path("runs"),
+    ledger_name: str | None = None,
+) -> Path:
+    """Return ledger JSONL path (``ledger_name`` relative to ``runs_dir`` if set, else per-interval)."""
     base = Path(runs_dir)
+    if ledger_name is not None and str(ledger_name).strip() != "":
+        return base / str(ledger_name).strip()
     if interval == "1d":
         return base / "trials.jsonl"
     return base / f"trials_{interval}.jsonl"

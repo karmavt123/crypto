@@ -6,13 +6,14 @@ import itertools
 
 import pandas as pd
 
-from crypto_bt.strategies import buy_hold, donchian, rsi_mr, sma_cross
+from crypto_bt.strategies import buy_hold, donchian, ml_walkforward, rsi_mr, sma_cross
 
 STRATEGIES = {
     "buy_hold": buy_hold.signals,
     "sma_cross": sma_cross.signals,
     "donchian": donchian.signals,
     "rsi_mr": rsi_mr.signals,
+    "ml_walkforward": ml_walkforward.signals,
 }
 
 
@@ -48,4 +49,12 @@ def expand_grid(strategy: str, grid_spec: dict[str, list] | None) -> list[dict]:
     return valid_configs
 
 
-__all__ = ["STRATEGIES", "buy_hold", "donchian", "expand_grid", "rsi_mr", "sma_cross"]
+__all__ = [
+    "STRATEGIES",
+    "buy_hold",
+    "donchian",
+    "expand_grid",
+    "ml_walkforward",
+    "rsi_mr",
+    "sma_cross",
+]

@@ -32,6 +32,7 @@ DEFAULT_VALIDATION_CFG: dict[str, Any] = {
     "bootstrap_mean_block": 20,
     "pbo_blocks": 16,
     "dsr_threshold": 0.95,
+    "selection_split": "train",
 }
 
 VERDICT_NOTE = (
@@ -1807,14 +1808,15 @@ def statistics_section(
     )
 
     T = len(strat_r)
+    selection_split = str(val_cfg.get("selection_split") or "train")
     var_sr_ledger, ledger_count = trial_sharpe_variance(
         ledger_entries or [],
-        split="train",
+        split=selection_split,
         min_trades_inference=min_trades_inf,
     )
     if var_sr_ledger is not None:
         var_sr: float | None = var_sr_ledger
-        var_sr_source = "ledger train sweeps"
+        var_sr_source = f"ledger {selection_split} sweeps"
     else:
         var_sr = (1.0 / float(T)) if T >= 1 else None
         var_sr_source = "analytic 1/T"

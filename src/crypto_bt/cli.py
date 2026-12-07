@@ -40,6 +40,7 @@ def split(df: pd.DataFrame, cfg: dict, name: str) -> tuple[pd.DataFrame, pd.Data
     only the rows inside the requested split using end-exclusive ``day + 1d``
     boundaries so intraday bars on boundary dates are preserved:
       - train:        index < train_end + 1d
+      - train_wf:     train_wf_start <= index < train_end + 1d (warmup: index < train_end + 1d)
       - validation:   train_end + 1d <= index < validation_end + 1d
       - trainval:     index < validation_end + 1d (internal; continuous)
       - test/holdout: index >= validation_end + 1d
@@ -54,6 +55,13 @@ def split(df: pd.DataFrame, cfg: dict, name: str) -> tuple[pd.DataFrame, pd.Data
     if name == "train":
         warmup_df = df.loc[df.index < train_cutoff]
         split_df = warmup_df
+    elif name == "train_wf":
+        wf_start_raw = split_cfg.get("train_wf_start")
+        if wf_start_raw is None or str(wf_start_raw).strip() == "":
+            raise ValueError("Split 'train_wf' requires split.train_wf_start in config")
+        wf_start = _match_tz(pd.Timestamp(wf_start_raw), df.index)
+        warmup_df = df.loc[df.index < train_cutoff]
+        split_df = df.loc[(df.index >= wf_start) & (df.index < train_cutoff)]
     elif name == "validation":
         warmup_df = df.loc[df.index < val_cutoff]
         split_df = df.loc[(df.index >= train_cutoff) & (df.index < val_cutoff)]
@@ -75,7 +83,7 @@ def split(df: pd.DataFrame, cfg: dict, name: str) -> tuple[pd.DataFrame, pd.Data
             split_df = df.loc[df.index >= val_cutoff]
     else:
         raise ValueError(
-            f"Unknown split {name!r}; expected 'train', 'validation', 'trainval', 'test', or 'holdout'"
+            f"Unknown split {name!r}; expected 'train', 'train_wf', 'validation', 'trainval', 'test', or 'holdout'"
         )
 
     return warmup_df, split_df
@@ -100,6 +108,31 @@ def get_final_split(cfg: dict) -> str:
 
 def _resolve_runs_dir(runs_dir: str | Path | None = None) -> Path:
     return Path(runs_dir) if runs_dir is not None else RUNS_DIR
+
+
+def _config_ledger_path(cfg: dict, runs_dir: Path) -> Path:
+    interval = cfg["market"].get("interval", "1d")
+    ledger_name = (cfg.get("validation") or {}).get("ledger_name")
+    return trials.ledger_path(interval, runs_dir=runs_dir, ledger_name=ledger_name)
+
+
+def _validate_train_wf_config(cfg: dict) -> int:
+    wf_start_raw = (cfg.get("split") or {}).get("train_wf_start")
+    if wf_start_raw is None or str(wf_start_raw).strip() == "":
+        print(
+            "Error: --split train_wf requires split.train_wf_start in config.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        pd.Timestamp(wf_start_raw)
+    except (TypeError, ValueError) as exc:
+        print(
+            f"Error: invalid split.train_wf_start {wf_start_raw!r}: {exc}",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
 
 
 def test_lock_path(runs_dir: str | Path | None = None) -> Path:
@@ -485,6 +518,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return err_code
 
     cfg = load_config(args.config)
+    if args.split == "train_wf":
+        wf_err = _validate_train_wf_config(cfg)
+        if wf_err != 0:
+            return wf_err
     interval = cfg["market"].get("interval", "1d")
     fee = float(cfg["costs"]["fee_per_side"])
     slippage = float(cfg["costs"]["slippage_per_side"])
@@ -498,7 +535,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         slippage=slippage,
     )
 
-    lp = trials.ledger_path(interval, runs_dir=runs_dir)
+    lp = _config_ledger_path(cfg, runs_dir)
     sd = trials.compute_sharpe_daily(result["portfolio_equity"])
     trials.record(
         strategy=args.strategy,
@@ -551,15 +588,19 @@ def _equity_years(eq: pd.Series, bars_per_day: float = 1.0) -> float:
 
 
 def _cmd_sweep(args: argparse.Namespace) -> int:
-    if args.split not in ("train", "validation"):
+    if args.split not in ("train", "train_wf", "validation"):
         print(
-            f"Error: sweep only allows --split train or validation, got {args.split!r}",
+            f"Error: sweep only allows --split train, train_wf, or validation, got {args.split!r}",
             file=sys.stderr,
         )
         return 2
 
     runs_dir = _resolve_runs_dir()
     cfg = load_config(args.config)
+    if args.split == "train_wf":
+        wf_err = _validate_train_wf_config(cfg)
+        if wf_err != 0:
+            return wf_err
     symbols = cfg["market"]["symbols"]
     interval = cfg["market"].get("interval", "1d")
     bpd = timeframe.bars_per_day(interval)
@@ -593,7 +634,7 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
         p = data.processed_path(symbol, interval=interval)
         loaded_data[symbol] = (df, p, data.file_sha256(p))
 
-    lp = trials.ledger_path(interval, runs_dir=runs_dir)
+    lp = _config_ledger_path(cfg, runs_dir)
     evaluated: list[dict] = []
 
     for params in param_grid:
@@ -755,6 +796,11 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
+    if args.split == "train_wf":
+        wf_err = _validate_train_wf_config(cfg)
+        if wf_err != 0:
+            return wf_err
+
     holdout_end_raw = (cfg.get("split") or {}).get("holdout_end")
     if args.split == "holdout":
         if holdout_end_raw is None or str(holdout_end_raw).strip() == "":
@@ -839,7 +885,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         slippage=slippage,
         loaded_data=loaded_data,
     )
-    lp = trials.ledger_path(interval, runs_dir=runs_dir)
+    lp = _config_ledger_path(cfg, runs_dir)
     trials.record(
         strategy=args.strategy,
         params=params,
@@ -1455,7 +1501,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--split",
         required=True,
-        choices=["train", "validation", "test", "holdout"],
+        choices=["train", "train_wf", "validation", "test", "holdout"],
         help="Data split to evaluate",
     )
     p_run.add_argument("--config", default=DEFAULT_CONFIG, help="Path to YAML config file")
@@ -1472,7 +1518,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.set_defaults(func=_cmd_run)
 
-    p_sweep = subparsers.add_parser("sweep", help="Grid-search strategy parameters on train/validation")
+    p_sweep = subparsers.add_parser(
+        "sweep", help="Grid-search strategy parameters on train/train_wf/validation"
+    )
     p_sweep.add_argument(
         "--strategy",
         required=True,
@@ -1482,7 +1530,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sweep.add_argument(
         "--split",
         required=True,
-        choices=["train", "validation"],
+        choices=["train", "train_wf", "validation"],
         help="Data split to evaluate (test/holdout is not allowed)",
     )
     p_sweep.add_argument("--config", default=DEFAULT_CONFIG, help="Path to YAML config file")
@@ -1506,7 +1554,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument(
         "--split",
         required=True,
-        choices=["train", "validation", "test", "holdout"],
+        choices=["train", "train_wf", "validation", "test", "holdout"],
         help="Data split to evaluate",
     )
     p_val.add_argument("--config", default=DEFAULT_CONFIG, help="Path to YAML config file")

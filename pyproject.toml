@@ -16,6 +16,9 @@ dependencies = [
     "requests",
 ]
 
+[project.optional-dependencies]
+ml = ["scikit-learn"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
