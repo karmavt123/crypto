@@ -1179,3 +1179,22 @@ def test_cache_dir_includes_fingerprint_and_changes_with_code(
     # Old cache kept, untouched
     assert {f: f.stat().st_mtime_ns for f in files1} == mtimes
     pd.testing.assert_series_equal(p1, p2)
+
+
+@pytest.mark.parametrize(
+    ("sharpes", "expected"),
+    [
+        ([0.9], None),
+        ([0.9, 1.1], None),
+        ([0.9, 1.0, 1.1], True),
+        ([-0.3, 0.2, -0.1], False),
+        ([0.1, -0.2, 0.3, -0.4, 0.0, 0.2, -0.1, 0.1, -0.3, 0.2], False),
+        ([1.0, 1.1, 0.9, 1.2, 1.0, 0.95, 1.05, 1.1, 0.9, 1.0], True),
+    ],
+)
+def test_random_walk_suspicious_needs_three_runs(sharpes: list[float], expected) -> None:
+    arr = np.asarray(sharpes, dtype=np.float64)
+    std = float(np.std(arr, ddof=1)) if len(arr) >= 2 else 0.0
+    flag = cli.random_walk_suspicious(float(np.mean(arr)), std, len(arr))
+    assert flag is expected
+    assert validation.format_suspicious(flag) == {None: "n/a (n<3)", True: "YES", False: "NO"}[expected]

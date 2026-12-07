@@ -41,6 +41,13 @@ VERDICT_NOTE = (
 )
 
 
+def format_suspicious(flag: Any) -> str:
+    """Render the random-walk control flag: None means fewer than 3 runs."""
+    if flag is None:
+        return "n/a (n<3)"
+    return "YES" if flag else "NO"
+
+
 def sanitize_json(obj: Any) -> Any:
     """Recursively convert numpy types and replace NaN/Inf floats with None."""
     if obj is None or isinstance(obj, bool):
@@ -2749,7 +2756,7 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
                     f"- **Random-walk control:** mean Sharpe=`{_fmt_num(rw.get('mean_sharpe'), 3)}`, "
                     f"std=`{_fmt_num(rw.get('std_sharpe'), 3)}`, "
                     f"runs=`{rw.get('n_runs')}`, "
-                    f"suspicious=`{'YES' if rw.get('suspicious') else 'NO'}`"
+                    f"suspicious=`{format_suspicious(rw.get('suspicious'))}`"
                 )
             if ml_crit.get("controls_path"):
                 mc_lines.append(f"- **Controls file:** `{ml_crit['controls_path']}`")

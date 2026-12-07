@@ -1813,6 +1813,13 @@ def run_label_shuffle_control(
     }
 
 
+def random_walk_suspicious(mean_shp: float | None, std_shp: float | None, n_runs: int) -> bool | None:
+    """Flag a positive mean Sharpe on random walks; None when fewer than 3 runs (too few to judge)."""
+    if n_runs < 3 or mean_shp is None or std_shp is None:
+        return None
+    return bool(mean_shp > 0.0 and mean_shp > 2.0 * std_shp / math.sqrt(float(n_runs)))
+
+
 def run_random_walk_control(
     params: dict,
     cfg: dict,
@@ -1892,12 +1899,7 @@ def run_random_walk_control(
     n_r = len(arr)
     mean_shp = float(np.mean(arr)) if n_r > 0 else None
     std_shp = float(np.std(arr, ddof=1)) if n_r >= 2 else (0.0 if n_r == 1 else None)
-    if n_r >= 2 and mean_shp is not None and std_shp is not None:
-        suspicious = bool(mean_shp > 0.0 and mean_shp > 2.0 * std_shp / math.sqrt(float(n_r)))
-    elif n_r == 1 and mean_shp is not None:
-        suspicious = bool(abs(mean_shp) > 0.5)
-    else:
-        suspicious = False
+    suspicious = random_walk_suspicious(mean_shp, std_shp, n_r)
 
     return {
         "n_runs": int(n_runs),
@@ -1907,6 +1909,7 @@ def run_random_walk_control(
         "mean_sharpe": mean_shp,
         "std_sharpe": std_shp,
         "suspicious": suspicious,
+        **({"note": "insufficient_runs"} if suspicious is None else {}),
         "sharpes": sharpes,
     }
 
@@ -2027,7 +2030,7 @@ def _cmd_ml_controls(args: argparse.Namespace) -> int:
     print(
         f"Random-walk control (n={n_rw_runs}, sigma={rw_res['sigma']:.4f}): "
         f"mean={rw_res['mean_sharpe']}, std={rw_res['std_sharpe']}, "
-        f"suspicious={'YES' if rw_res['suspicious'] else 'NO'}"
+        f"suspicious={validation.format_suspicious(rw_res['suspicious'])}"
     )
     return 0
 
