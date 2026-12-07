@@ -143,7 +143,7 @@
 - Mạnh: tác giả tự nói rằng con số đẹp có thể chỉ là may do chọn từ 300 tổ hợp, và còn kiểm tra ranh giới lân cận, khoảng giữ riêng.
 - Yếu: chi phí chỉ 0 đến 2 bps và không có trượt giá, nên không cho biết gì về chi phí thực tế; một sàn; phần lớn bảng kết quả chi tiết mình chưa đọc.
 
-**Đã dùng vào dự án.** Bài học cho v2 và v3: thử độ nhạy theo mốc thời gian và ranh giới, hiệu chỉnh nhiều phép thử, và khoảng giữ riêng theo thời gian.
+**Đã dùng vào dự án.** Bài học cho v2 và v4: thử độ nhạy theo mốc thời gian và ranh giới, hiệu chỉnh nhiều phép thử, và khoảng giữ riêng theo thời gian.
 
 ---
 

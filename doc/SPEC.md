@@ -334,7 +334,7 @@ strategies:
 | Loại | Nội dung |
 |---|---|
 | Look-ahead | Sửa dữ liệu **sau** ngày $t$; tín hiệu tại ngày $t$ **không được đổi**. Phải đặt điểm cắt ở **mọi** ngày quyết định, không chỉ vài điểm tùy ý: một bộ kiểm tra chỉ cắt ở vài điểm đã bỏ sót rò rỉ một ngày trong một nghiên cứu |
-| Khung thời gian lớn (v2, v3) | Khi nối đặc trưng của khung lớn vào khung nhỏ phải dịch một chu kỳ. Sai chỗ này đã làm chỉ số dự đoán ảo cao hơn khoảng 0.2 điểm ROC-AUC trong một nghiên cứu về BTC |
+| Khung thời gian lớn (v2, v4) | Khi nối đặc trưng của khung lớn vào khung nhỏ phải dịch một chu kỳ. Sai chỗ này đã làm chỉ số dự đoán ảo cao hơn khoảng 0.2 điểm ROC-AUC trong một nghiên cứu về BTC |
 | Phí/trượt giá | Dữ liệu giả nhỏ, tự tính tay và so khớp với `engine` |
 | Buy & hold | Với phí và trượt giá bằng 0, kết quả phải bằng $P_{\text{cuối}}/P_{\text{đầu}}$ |
 | Tính nhất quán | Tổng equity cuối = vốn + tổng lãi lỗ từng lệnh − tổng phí |
@@ -399,9 +399,124 @@ Mục tiêu là tiến dần đến điều kiện gần giao dịch thực tế
   2. **Chuỗi số có lịch sử** (chỉ số Fear & Greed, funding rate và open interest, lãi suất, VIX, chỉ số đô la). Dùng như đặc trưng hoặc bộ lọc chế độ thị trường. Cần xác minh từng nguồn có lịch sử từ năm nào, có miễn phí không, và dùng giá trị đã được công bố tại thời điểm đó (không dùng bản đã hiệu chỉnh về sau).
   3. **Tin tức dạng chữ.** Khó kiểm chứng nhất: cần kho tin có dấu thời gian đúng, và mô hình chấm điểm không được biết tương lai (LLM đọc tin cũ có thể đã thấy giá sau đó, đây là look-ahead khó phát hiện). **Chỉ ghi lại từ bây giờ (chế độ shadow, chưa dùng để vào lệnh)**: mỗi ngày lưu tiêu đề, nguồn, giờ đăng và giờ lưu. Dữ liệu này chỉ được dùng để đánh giá trên khoảng thời gian **sau** ngày bắt đầu ghi (Forward test).
   - Mỗi nguồn mới là thêm đặc trưng và thêm số cấu hình đã thử, nên DSR bị phạt nặng hơn, và phải qua cùng quy tắc Holdout và Forward test như mục 8.1.1. Kết quả mong đợi khiêm tốn: tin lớn thường được giá phản ánh rất nhanh.
-  - **Cách ghi tin (chốt 2026-12-05):** chạy trên laptop của Khoa, không chạy trên đám mây. Tập lệnh `src/crypto_bt/newslog.py` (`python -m crypto_bt.newslog`) lấy tiêu đề và link từ RSS công khai, ghi vào `data/news/YYYY-MM-DD.jsonl` (thư mục `data/` đã được git bỏ qua), chạy mỗi giờ bằng Task Scheduler vì feed chỉ giữ 20 đến 50 tin gần nhất. Không lưu nội dung bài. Mốc thời gian đáng tin để dùng sau này là `fetched_at_utc` (lần đầu mình thấy tin), không phải giờ đăng trong feed. Mỗi lần chạy ghi trạng thái từng feed vào `fetch_log.jsonl`. Máy tắt hoặc ngủ thì giờ đó bị lỡ. Một số feed (Fed, BBC) chưa được xác minh, nên kiểm tra `fetch_log.jsonl` sau lần chạy đầu và sửa danh sách `FEEDS` nếu có nguồn báo lỗi.
+  - **Cách ghi tin (chốt 2026-12-05):** chạy trên laptop của Khoa, không chạy trên đám mây. Tập lệnh `src/crypto_bt/newslog.py` (`python -m crypto_bt.newslog`) lấy tiêu đề và link từ RSS công khai, ghi vào `data/news/YYYY-MM-DD.jsonl` (thư mục `data/` đã được git bỏ qua), chạy mỗi giờ bằng Task Scheduler vì feed chỉ giữ 20 đến 50 tin gần nhất. Không lưu nội dung bài. Mốc thời gian đáng tin để dùng sau này là `fetched_at_utc` (lần đầu mình thấy tin), không phải giờ đăng trong feed. Mỗi lần chạy ghi trạng thái từng feed vào `fetch_log.jsonl`. Máy tắt hoặc ngủ thì giờ đó bị lỡ. Cả 7 feed (kể cả Fed và BBC) đã được xác nhận chạy được trên laptop (2026-12-06); vẫn nên kiểm tra `fetch_log.jsonl` định kỳ và sửa danh sách `FEEDS` nếu có nguồn báo lỗi.
   - Bot chỉ nhận số (điểm tâm lý, cờ sự kiện). Không cho LLM đọc tin trực tiếp rồi ra lệnh trong vòng giao dịch: tin tức là đầu vào không đáng tin, có thể chứa chỉ dẫn độc hại (prompt injection) hoặc tin giả.
-- **v3: nến 15 phút.** Mọi yêu cầu của v2, cộng thêm khối lượng dữ liệu lớn hơn nhiều. Nếu Python quá chậm thì lúc này mới cân nhắc viết lại `engine` bằng C++.
-- **v4:** mô hình ML dự đoán lên/xuống với walk-forward. Chỉ số phân loại như ROC-AUC khoảng 0.6 không đủ để có lãi sau chi phí, nên phải đánh giá bằng lợi nhuận ròng. Báo cáo mọi mô hình và ngưỡng đã thử.
+- **v3:** mô hình ML dự đoán lên/xuống với walk-forward, trên nến 1 giờ, lấy `donchian` (và buy and hold cùng độ biến động) làm baseline phải thắng. Chỉ số phân loại như ROC-AUC khoảng 0.6 không đủ để có lãi sau chi phí, nên phải đánh giá bằng lợi nhuận ròng. Báo cáo mọi mô hình và ngưỡng đã thử, và tính tất cả vào N của DSR. Thiết kế chi tiết ở mục 17 (đề xuất, chờ duyệt).
+- **v4: nến 15 phút.** Mọi yêu cầu của v2, cộng thêm khối lượng dữ liệu lớn hơn nhiều. Chiến lược phải thiết kế riêng cho khung ngắn (không dùng lại luật cửa sổ dài như donchian 720), vì phí khoảng 0.3% mỗi vòng mua bán dễ ăn hết biên lợi nhuận. Nếu Python quá chậm thì lúc này mới cân nhắc viết lại `engine` bằng C++.
+- *Đổi số hiệu (chốt 2026-12-07):* trước đây v3 là nến 15 phút và v4 là ML; nay đổi chỗ và ML làm trước. Lý do: nến nhỏ hơn không thêm lệnh độc lập (v2 trên nến giờ chỉ có 62 đến 100 lệnh Validation, ngang v1 nến ngày), còn walk-forward dùng dữ liệu hiện có tốt hơn. Các tài liệu khác đã được đổi theo số mới.
 - **v5:** paper trading trên Binance Testnet, kèm module **cầu dao an toàn** (xem `PROJECT.md` mục 5: ngắt khi sụt vốn vượt ngưỡng, giới hạn lỗ ngày, dừng khi mất dữ liệu giá hoặc lỗi API) và nhật ký giao dịch.
 - **v6:** chỉ khi các bước trước đều qua tiêu chí và Khoa tự quyết định: thử live với số tiền rất nhỏ, API key chỉ bật quyền trade, tắt rút tiền, giới hạn theo IP. Việc bấm chạy ở bước này do chính Khoa thực hiện.
+
+---
+
+## 17. Thiết kế v3: mô hình ML với walk-forward (đề xuất 2026-12-07, **chờ Khoa duyệt, chưa có code**)
+
+### 17.1 Mục tiêu và thế nào là thành công
+
+Kiểm tra xem một mô hình học máy đơn giản, chạy theo kiểu walk-forward (luôn chỉ học từ quá khứ), có cho lợi nhuận ròng sau phí **tốt hơn luật `donchian`** hay không, với cùng quy trình kiểm chứng của v1 và v2.1.
+
+- Kết quả "không có bằng chứng" là một kết quả hợp lệ, không phải thất bại của dự án. Theo bảng ở mục 8.3, thử 8 cấu hình trên khoảng 2.5 năm Validation thì Sharpe khoảng 0.9 đã có thể xuất hiện chỉ do may, nên rất nhiều khả năng v3 kết thúc ở "chưa đủ bằng chứng".
+- ROC-AUC, log-loss và độ chính xác chỉ để chẩn đoán. **Không** dùng làm tiêu chí qua hay trượt (AUC khoảng 0.6 vẫn không đủ để có lãi sau phí).
+- Không dùng dữ liệu ngoài giá (tin tức, lịch sự kiện) trong v3. Dữ liệu đó còn đang ghi thu thập và chưa đủ dài.
+
+### 17.2 Đăng ký trước (pre-registration) và luật dừng
+
+Trước khi chạy walk-forward trên Validation, chốt và commit các thứ sau (file config riêng `configs/v3_ml.yaml`), rồi **không đổi** sau khi đã thấy kết quả Validation:
+
+1. Tập đặc trưng (17.3), cách tạo nhãn, lịch huấn luyện lại, ngưỡng vào ra.
+2. Lưới cấu hình ở 17.3, tổng cộng **N = 8**. N này được đưa vào DSR; ngoài ra báo thêm DSR với N gộp toàn dự án (v2.1 đã thử 126 cấu hình, cộng 8 của v3).
+3. Cách chọn cấu hình đưa vào Holdout (17.4).
+
+**Luật dừng:** nếu không cấu hình nào qua tiêu chí 17.6 thì v3 kết thúc bằng một báo cáo "chưa có bằng chứng". **Không** được mở rộng lưới, thêm đặc trưng hay đổi nhãn dựa trên kết quả Validation hoặc Holdout (đó là cách đốt dữ liệu). Ý tưởng mới chỉ được thử bằng cách ghi nhận trước rồi đánh giá trên dữ liệu Forward.
+
+### 17.3 Bài toán, đặc trưng, mô hình
+
+**Giao diện.** Giữ hợp đồng chiến lược mục 6.1 (`signals(df, **params)` trả về chuỗi 0/1 cho từng đồng). Mỗi đồng có mô hình riêng, huấn luyện chỉ trên lịch sử của chính đồng đó; tham số dùng chung cho cả 5 đồng (như A8). Mô hình gộp 5 đồng hoặc đặc trưng chéo giữa các đồng cần đổi giao diện, để dành cho bản v3.1 nếu v3 cho thấy có tín hiệu.
+
+**Nhãn** tại nến $t$ (quyết định ở giá đóng của $t$, khớp ở giá mở của $t+1$ như mục 7):
+
+$$y_t = \mathbf{1}\!\left[\frac{\text{open}_{t+1+H}}{\text{open}_{t+1}} - 1 > 0\right]$$
+
+Nhãn dùng giá mở của $t+1$ và $t+1+H$ để khớp với cách `engine` thực sự vào và thoát lệnh.
+
+**Đặc trưng** (một bộ cố định, chỉ dùng thông tin đến hết nến $t$, của chính đồng đó):
+- Log-return trên 1, 6, 24, 72, 168, 720 nến.
+- Độ biến động thực hiện (độ lệch chuẩn log-return 1 giờ) trên 24 và 168 nến, và tỷ số giữa hai giá trị.
+- Vị trí trong kênh Donchian: $(\text{close}-\text{low}_N)/(\text{high}_N-\text{low}_N)$ với $N \in \{168, 720\}$.
+- Khoảng cách tới SMA: $\text{close}/\text{SMA}_N - 1$ với $N \in \{168, 1200\}$.
+- Khối lượng chuẩn hóa: z-score của khối lượng 24 giờ so với 720 giờ trước đó.
+- **Không** dùng giờ trong ngày hay thứ trong tuần (dễ học nhầm quy luật giả). Chuẩn hóa đặc trưng (scaler) chỉ fit trên đoạn huấn luyện của từng lần huấn luyện lại.
+
+**Mô hình và lưới (N = 8):**
+
+| Tham số | Giá trị |
+|---|---|
+| Mô hình | `logit_l2` (hồi quy logistic, điều chuẩn L2); `hgb` (gradient boosting dạng histogram, nông: độ sâu tối đa 3, điều chuẩn mạnh, số cây nhỏ) |
+| Chân trời nhãn $H$ | 24 và 168 nến (1 ngày và 1 tuần) |
+| Ngưỡng vào/ra $(p_{in}, p_{out})$ | $(0.55, 0.50)$ và $(0.60, 0.50)$ |
+
+Vị thế: vào lệnh khi xác suất dự đoán $\hat p_t > p_{in}$, giữ cho đến khi $\hat p_t < p_{out}$ (hysteresis để giảm số lệnh và phí, cùng ý với `band`). Siêu tham số bên trong mô hình (độ mạnh điều chuẩn, độ sâu) **cố định theo bảng, không tinh chỉnh**.
+
+### 17.4 Walk-forward và vai trò từng tập dữ liệu
+
+- **Lịch huấn luyện lại:** vào 00:00 UTC ngày 1 mỗi tháng (lịch theo ngày tháng, **không** tính từ ngày cuối của dữ liệu, nếu không kết quả sẽ đổi khi dữ liệu tải thêm). Cửa sổ **mở rộng** (dùng toàn bộ lịch sử từ đầu đến thời điểm huấn luyện). Cần ít nhất 12 tháng lịch sử trước lần dự đoán đầu tiên của từng đồng.
+- **Cách ly (purge):** tại thời điểm huấn luyện $T$, chỉ dùng các hàng có $t + 1 + H \le T$, tức nhãn không được dùng giá sau $T$.
+- **Dự đoán** cho các nến trong tháng $[T, T+1\text{ tháng})$ dùng mô hình huấn luyện tại $T$.
+
+| Giai đoạn | Việc làm |
+|---|---|
+| Walk-forward bên trong Train (dự đoán 2022-01-01 đến 2023-12-31) | **Chọn một cấu hình** trong 8 (Sharpe ròng danh mục cao nhất, với điều kiện đủ số lệnh theo `min_trades_select`). Đây là chỗ duy nhất được dùng để chọn |
+| Validation (2024-01-01 đến 2026-06-30) | Chạy walk-forward cho cả 8 cấu hình, báo cáo như **chẩn đoán** (Validation đã bị nhìn ở mức nến ngày, xem 8.1.1). Không dùng để chọn |
+| Holdout mềm (2026-07-01 đến 2026-12-04) | Chạy **một lần** cho cấu hình đã chọn, chỉ khi nó qua 17.6 trên Validation. Cổng h1 đến h4 của mục 8.1.2 |
+| Forward test | Đúng quy trình walk-forward tiếp tục chạy trên dữ liệu thật mới, ít nhất 3 tháng, cổng h1 đến h4, không đổi gì |
+
+### 17.5 Baseline và đối chứng
+
+1. `donchian(720, 336, band 0)` với tham số đóng băng (là cấu hình được chọn trên Train ở v2.1), chạy trên cùng giai đoạn và cùng phí.
+2. Buy and hold cùng độ biến động (đã có trong SPA/Holm ở v2.1).
+3. **Đối chứng xáo nhãn:** chạy lại toàn bộ quy trình với nhãn bị xáo theo khối (độ dài khối $\ge H$) trong từng đoạn huấn luyện, khoảng 100 lần, **chỉ cho cấu hình được chọn** (vì chi phí tính toán). Sharpe thật phải nằm trên phân vị 95 của phân phối này.
+4. **Đối chứng bước ngẫu nhiên:** chạy quy trình trên các chuỗi giá ngẫu nhiên tổng hợp (không có quy luật). Kết quả kỳ vọng là Sharpe trung bình quanh 0. Nếu cao hơn rõ rệt thì quy trình đang rò rỉ hoặc có lỗi.
+
+### 17.6 Tiêu chí
+
+Một cấu hình chỉ được gọi là "đáng nghiên cứu tiếp" khi qua **tất cả**:
+
+- **m1.** Qua các điều kiện mục 10 trên danh mục, giai đoạn Validation, sau phí và trượt giá (gồm kiểm tra độ bền chi phí 2× và độ nhạy thời điểm). Với "hàng xóm ±20%", dùng các cấu hình lân cận về ngưỡng vào/ra và $H$ thay cho tham số liên tục.
+- **m2.** Không kém `donchian` đóng băng: Sharpe ròng không thấp hơn, và vẫn không thấp hơn ở mức phí 2×. Khoảng tin cậy bootstrap của hiệu hai Sharpe được **báo cáo** (không đòi chặn dưới dương, vì với mẫu này gần như không đạt).
+- **m3.** Qua đối chứng xáo nhãn (17.5, mục 3).
+- **m4.** Ổn định khi huấn luyện lại: với `hgb`, chạy 5 hạt giống ngẫu nhiên; Sharpe không dao động quá 0.15 (độ lệch chuẩn). `logit_l2` là tất định nên không cần.
+- **m5.** Số lệnh mỗi đồng mỗi năm không quá 60 (đề xuất, báo cáo kèm số thực tế), để phí không quyết định kết quả.
+
+Sau đó mới đến Holdout mềm với cổng 8.1.2. Mọi chỉ số thống kê khác (bootstrap, DSR theo N của 17.2, PBO, SPA/Holm) vẫn báo cáo như ở v2.1. Tầng "bằng chứng thống kê" vẫn cần chặn dưới bootstrap > 0 và DSR $\ge$ 0.95.
+
+### 17.7 Kiểm thử phần mềm bổ sung
+
+- **Cắt cụt tại mọi nến quyết định:** dự đoán tại $t$ không đổi khi bỏ dữ liệu sau $t$ (bao gồm cả việc đặt lịch huấn luyện lại theo ngày tháng). Dùng khung hiện có ở `test_lookahead.py`.
+- **Cách ly nhãn:** với mỗi lần huấn luyện lại, không có hàng huấn luyện nào có $t+1+H > T$.
+- **Scaler:** thống kê chuẩn hóa chỉ tính từ đoạn huấn luyện (thử bằng cách đổi dữ liệu sau $T$ và kiểm tra mô hình không đổi).
+- **Căn nhãn:** nhãn tại $t$ đúng bằng dấu của $\text{open}_{t+1+H}/\text{open}_{t+1}-1$ (tự tính tay trên dữ liệu nhỏ).
+- **Tái lập:** cùng config và hạt giống cho kết quả giống hệt.
+- **Chuỗi ngẫu nhiên tổng hợp:** xem 17.5, mục 4.
+
+### 17.8 Các bước làm
+
+| Bước | Nội dung | Ai |
+|---|---|---|
+| M1 | Đặc trưng và nhãn kèm test (căn nhãn, không look-ahead) | AI viết code, Claude xem lại |
+| M2 | Bộ walk-forward: lịch huấn luyện lại, cách ly, ghi dự đoán ngoài mẫu, test cắt cụt | AI viết code, Claude xem lại |
+| M3 | Chiến lược `ml_walkforward` đúng giao diện mục 6.1, bộ nhớ đệm dự đoán (vì `validate` gọi lại nhiều lần với độ trễ và tham số lân cận) | AI viết code, Claude xem lại |
+| M4 | Đối chứng (xáo nhãn, bước ngẫu nhiên), m1 đến m5, tích hợp vào `validate` và đếm N | AI viết code, Claude xem lại |
+| M5 | Chạy: chọn cấu hình bằng walk-forward trong Train, chạy Validation chẩn đoán, viết `v3_report.md` | Khoa chạy, Claude đọc và viết báo cáo |
+
+Thư viện: thêm `scikit-learn` như phụ thuộc tùy chọn (`pip install -e .[ml]`), không bắt buộc cho các bước trước.
+
+### 17.9 Quyết định cần Khoa chốt trước khi viết code
+
+| # | Câu hỏi | Mặc định đề xuất |
+|---|---|---|
+| 1 | Mô hình riêng cho từng đồng hay gộp 5 đồng | Riêng từng đồng (hợp giao diện hiện tại). Gộp là v3.1 |
+| 2 | Cửa sổ huấn luyện mở rộng hay trượt | Mở rộng |
+| 3 | Lưới N = 8 như 17.3 | Giữ nguyên, không thêm |
+| 4 | Thêm `scikit-learn` làm phụ thuộc tùy chọn | Có |
+| 5 | Có chạy Holdout cho ML không | Chỉ khi cấu hình đã chọn qua m1 đến m5 trên Validation |
+| 6 | Ngưỡng m4 (0.15) và m5 (60 lệnh mỗi đồng mỗi năm) | Giữ làm điểm khởi đầu, sửa được **trước** khi chạy Validation |

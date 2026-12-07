@@ -168,7 +168,7 @@ Vùng tốt nhất của `donchian` rất phẳng: hơn chục cấu hình có S
 1. **Không chạy Holdout mềm cho v2.** Không cấu hình nào qua Validation, nên dù qua Holdout cũng không được sang Forward test (SPEC 8.1.1 quy tắc 2). Để dành Holdout (đã đóng băng đến 2026-12-04) cho một ý tưởng mới qua được Validation.
 2. **Không quay lại cấu hình v2 cũ (480/168/0.3%)** chỉ vì nó qua Validation. Chọn cấu hình theo Validation biến Validation thành tập Train thứ hai.
 3. **Ghi kết luận v2 là "chưa tìm thấy edge ổn định trên nến giờ với 3 họ luật này"**, giống tinh thần mục 10 của v1.
-4. Bước kế tiếp hợp lý: v3 (nến 15 phút) hoặc v4 (ML với walk-forward) theo SPEC 16. Trước v3 nên đo thời gian chạy `validate` (nay khoảng 6 phút mỗi chiến lược với 136 cấu hình, `v2_feedback.md` mục 3.11).
+4. Bước kế tiếp hợp lý: v4 (nến 15 phút) hoặc v3 (ML với walk-forward) theo SPEC 16 (đã đổi số hiệu 2026-12-07). Trước v4 nên đo thời gian chạy `validate` (nay khoảng 6 phút mỗi chiến lược với 136 cấu hình, `v2_feedback.md` mục 3.11).
 
 ---
 
@@ -177,7 +177,7 @@ Vùng tốt nhất của `donchian` rất phẳng: hơn chục cấu hình có S
 | # | Việc | Ghi chú |
 |---|---|---|
 | 1 | **Chốt không chạy Holdout cho v2** (mục 3 ý 1) | Nếu Khoa vẫn muốn chạy cho `donchian` 720/336 để tham khảo: `validate --strategy donchian --params '{"band":0.0,"n_entry":720,"n_exit":336}' --split holdout --config configs/v2_1h.yaml --i-know-test-runs-once`. Chỉ chạy một lần, và kết quả không mở cửa sang Forward test. |
-| 2 | **Bước tiếp theo: v3 hay v4** | SPEC 16. |
+| 2 | **Bước tiếp theo: v3 (ML) hay v4 (15 phút)** | SPEC 16. |
 | 3 | **Các câu hỏi mở cũ trong SPEC mục 15** | Vẫn còn từ v1. |
 
 ---

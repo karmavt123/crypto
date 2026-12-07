@@ -35,7 +35,7 @@
 | 8 | Test look-ahead chưa phủ `band > 0` | Thấp | `tests/test_lookahead.py` | Không |
 | 9 | Nến bị lấp (maintenance) vẫn có thể được khớp lệnh | Thấp | `engine.py`, báo cáo | Gần như không |
 | 10 | `rsi_mr` được chọn ở đúng ngưỡng tối thiểu 20 lệnh | Thấp | `configs/v2_1h.yaml` | Không (không phải ứng viên) |
-| 11 | Lệnh `validate` trên nến giờ chạy lâu, sẽ nặng hơn ở v3 | Thấp | `validation.py` | Không |
+| 11 | Lệnh `validate` trên nến giờ chạy lâu, sẽ nặng hơn ở v4 | Thấp | `validation.py` | Không |
 
 ---
 
@@ -128,7 +128,7 @@ Tập Validation của v2 (2024-01 đến 2026-06) trùng giai đoạn với Tes
 
 **Vì sao ít quan trọng.** Chỉ khoảng 0.2% số nến, đợt dài nhất 34 giờ, và với luật chậm số lệnh bị ảnh hưởng rất ít.
 
-**Hướng sửa.** Hoãn khớp lệnh đến nến thật đầu tiên sau khoảng thiếu, hoặc ít nhất đếm và báo số lệnh có khớp trên nến bị lấp. Hữu ích hơn khi đến v3 (15 phút) hoặc khi chạy thật.
+**Hướng sửa.** Hoãn khớp lệnh đến nến thật đầu tiên sau khoảng thiếu, hoặc ít nhất đếm và báo số lệnh có khớp trên nến bị lấp. Hữu ích hơn khi đến v4 (15 phút) hoặc khi chạy thật.
 
 ### 3.10 `rsi_mr` được chọn ở đúng ngưỡng 20 lệnh (Thấp)
 
@@ -140,7 +140,7 @@ Tập Validation của v2 (2024-01 đến 2026-06) trùng giai đoạn với Tes
 
 ### 3.11 Thời gian chạy `validate` (Thấp)
 
-Một lần `validate` nến giờ mất khoảng 4 đến 5 phút (dấu thời gian các run cách nhau chừng đó; bản chạy lại của mình vượt 3 phút trên VM). Nến 15 phút của v3 nhiều gấp 4 lần, nên có thể lên 20 phút trở lên. Nghi vấn chính là khối `random_runs` = 1000 và PBO trên chuỗi dài. Chưa cần làm gì ở v2; nên đo bằng profiler trước khi sang v3.
+Một lần `validate` nến giờ mất khoảng 4 đến 5 phút (dấu thời gian các run cách nhau chừng đó; bản chạy lại của mình vượt 3 phút trên VM). Nến 15 phút của v4 nhiều gấp 4 lần, nên có thể lên 20 phút trở lên. Nghi vấn chính là khối `random_runs` = 1000 và PBO trên chuỗi dài. Chưa cần làm gì ở v2; nên đo bằng profiler trước khi sang v4.
 
 ---
 
@@ -154,7 +154,7 @@ Một lần `validate` nến giờ mất khoảng 4 đến 5 phút (dấu thời
 
 **Làm gộp, không gấp:** 3.3 (đổi lời báo cáo), 3.6, 3.7, 3.9, 3.10.
 
-**Để v3:** 3.11.
+**Để v4:** 3.11.
 
 Điều mình không khuyên: chạy Holdout ngay bây giờ. Rủi ro là mất lượt duy nhất cho một kết quả "không đủ mẫu".
 

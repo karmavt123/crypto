@@ -41,12 +41,12 @@ Cách trả lời: thử trên dữ liệu lịch sử trước, rồi tiến d�
 |---|---|---|
 | **v1** | Backtest 5 đồng, nến ngày, 4 chiến lược + baseline | Không |
 | **v2** | Chuyển sang nến 1 giờ | Không |
-| **v3** | Chuyển sang nến 15 phút | Không |
-| **v4** | Thử mô hình ML dự đoán lên/xuống | Không |
+| **v3** | Thử mô hình ML dự đoán lên/xuống (walk-forward, nến 1 giờ) | Không |
+| **v4** | Chuyển sang nến 15 phút | Không |
 | **v5** | Chạy thử trên Binance Testnet (tiền ảo), có cầu dao an toàn | Không |
 | **v6** | Chạy thật với số tiền rất nhỏ, Khoa tự bật | Có, nhỏ |
 
-Vì sao v1 dùng nến ngày: để dựng khung kiểm chứng đúng trước. Nến càng nhỏ thì phí và trượt giá càng ăn nhiều lợi nhuận và càng dễ tự lừa mình bằng backtest đẹp. V2 và v3 là để tiến gần cách giao dịch thực tế.
+Vì sao v1 dùng nến ngày: để dựng khung kiểm chứng đúng trước. Nến càng nhỏ thì phí và trượt giá càng ăn nhiều lợi nhuận và càng dễ tự lừa mình bằng backtest đẹp. V2 và v4 là để tiến gần cách giao dịch thực tế.
 
 Mỗi giai đoạn phải qua tiêu chí kiểm chứng (xem `SPEC.md`, mục 10) trước khi sang giai đoạn sau, và có thể dừng ở bất kỳ giai đoạn nào.
 
@@ -124,4 +124,4 @@ Mỗi giai đoạn phải qua tiêu chí kiểm chứng (xem `SPEC.md`, mục 10
 - 5 đồng được chọn vì hôm nay đang lớn, nên kết quả hơi đẹp hơn thực tế (thiên lệch người sống sót). Các đồng này cũng hay đi cùng chiều nhau nên không phải 5 mẫu độc lập.
 - Vốn khoảng 200k VND rất nhỏ (có thể dưới mức lệnh tối thiểu khi chia cho nhiều đồng). Mục tiêu thực tế của dự án là **học và kiểm chứng**, chưa phải kiếm tiền.
 - Tập kiểm tra cuối chỉ khoảng 3 năm, quá ngắn để tách lợi thế vừa phải khỏi may rủi: với 3 năm dữ liệu ngày, chỉ riêng việc thử vài chục cấu hình đã khiến Sharpe năm hóa khoảng 1.2 xuất hiện do may (xem `SPEC.md` mục 8.3). Kết luận cuối có thể là "chưa đủ bằng chứng".
-- Các nghiên cứu về chiến lược crypto sau chi phí thường cho kết quả mong manh: lợi thế chủ yếu là giảm rủi ro hơn là lãi cao hơn buy & hold, và mất đi khi chi phí tăng vài lần. Chuyển sang nến giờ và nến 15 phút làm vấn đề chi phí nặng hơn, nên v2 và v3 sẽ khó qua tiêu chí hơn v1.
+- Các nghiên cứu về chiến lược crypto sau chi phí thường cho kết quả mong manh: lợi thế chủ yếu là giảm rủi ro hơn là lãi cao hơn buy & hold, và mất đi khi chi phí tăng vài lần. Chuyển sang nến giờ và nến 15 phút làm vấn đề chi phí nặng hơn, nên v2 và v4 sẽ khó qua tiêu chí hơn v1.
