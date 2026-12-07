@@ -6,6 +6,7 @@ import argparse
 import hashlib
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -13,7 +14,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from crypto_bt import data, engine, metrics, portfolio, report, timeframe, trials, validation
+from crypto_bt import data, engine, metrics, ml, portfolio, report, timeframe, trials, validation
 from crypto_bt.strategies import STRATEGIES, expand_grid
 
 DEFAULT_CONFIG = "configs/default.yaml"
@@ -114,6 +115,47 @@ def _config_ledger_path(cfg: dict, runs_dir: Path) -> Path:
     interval = cfg["market"].get("interval", "1d")
     ledger_name = (cfg.get("validation") or {}).get("ledger_name")
     return trials.ledger_path(interval, runs_dir=runs_dir, ledger_name=ledger_name)
+
+
+def find_latest_controls(
+    runs_dir: Path,
+    params: dict | None,
+    config_sha256: str,
+    split_name: str,
+    data_sha256: dict[str, str] | None = None,
+) -> tuple[dict | None, Path | None]:
+    """Find the newest matching controls.json in ``runs_dir`` (Q6, R10)."""
+    if not runs_dir.exists():
+        return None, None
+
+    target_canon = trials.canonical_params(params)
+    matches: list[tuple[str, str, dict, Path]] = []
+    for p in runs_dir.glob("*_ml_controls*/controls.json"):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                obj = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if trials.canonical_params(obj.get("params")) != target_canon:
+            continue
+        if obj.get("config_sha256") != config_sha256:
+            continue
+        if obj.get("split") != split_name:
+            continue
+        if data_sha256 is not None:
+            stored_data_sha = obj.get("data_sha256")
+            if isinstance(stored_data_sha, dict) and stored_data_sha != data_sha256:
+                continue
+        ts_key = str(obj.get("timestamp_utc") or "")
+        matches.append((ts_key, p.parent.name, obj, p))
+
+    if not matches:
+        return None, None
+    matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    _, _, best_obj, best_path = matches[0]
+    return best_obj, best_path
 
 
 def _validate_train_wf_config(cfg: dict) -> int:
@@ -864,6 +906,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 return 2
 
     strategy_fn = STRATEGIES[args.strategy]
+    warmup_dfs: dict[str, pd.DataFrame] = {}
     split_dfs: dict[str, pd.DataFrame] = {}
     split_signals: dict[str, np.ndarray] = {}
     for symbol in symbols:
@@ -872,6 +915,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         if split_df.empty:
             raise ValueError(f"No rows for {symbol} in split {args.split!r}")
         full_sig = strategy_fn(warmup_df, **params)
+        warmup_dfs[symbol] = warmup_df
         split_dfs[symbol] = split_df
         split_signals[symbol] = full_sig.loc[split_df.index].to_numpy()
 
@@ -943,8 +987,24 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             "portfolio": c_res["portfolio_metrics"],
         }
 
+    res_2x = results_by_mult.get(2.0)
+    if res_2x is None:
+        res_2x = backtest(
+            strategy=args.strategy,
+            params=params,
+            cfg=cfg,
+            split_name=args.split,
+            fee=2.0 * fee,
+            slippage=2.0 * slippage,
+            loaded_data=loaded_data,
+        )
+
     # 4. Parameter sensitivity (not recorded in ledger)
-    neighbour_configs = validation.param_neighbours(args.strategy, params, param_shift)
+    strategies_cfg = cfg.get("strategies") or {}
+    ml_grid = strategies_cfg.get(args.strategy) if args.strategy == "ml_walkforward" else None
+    neighbour_configs = validation.param_neighbours(
+        args.strategy, params, param_shift, grid=ml_grid
+    )
     neighbour_entries: list[dict] = []
     neighbour_symbol_metrics: dict[str, list[dict]] = {sym: [] for sym in symbols}
     neighbour_port_metrics: list[dict] = []
@@ -1206,7 +1266,11 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     mt_evaluated_idx: int | None = None
     mt_note: str | None = None
 
-    strategies_cfg = cfg.get("strategies") or {}
+    pbo_start_raw = val_cfg.get("pbo_start")
+    pbo_start_ts: pd.Timestamp | None = None
+    if pbo_start_raw is not None and str(pbo_start_raw).strip() != "":
+        pbo_start_ts = pd.Timestamp(pbo_start_raw)
+
     if args.strategy == "buy_hold":
         pbo_note = "Not applicable (buy_hold or no parameter grid configured)."
         pbo_pooled_note = "Not applicable for buy_hold."
@@ -1240,6 +1304,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                         pbo_n_excluded += 1
                     continue
                 r_col = validation.daily_returns(g_res["portfolio_equity"])
+                if pbo_start_ts is not None and isinstance(r_col.index, pd.DatetimeIndex):
+                    r_col = r_col.loc[r_col.index >= _match_tz(pbo_start_ts, r_col.index)]
                 col_series = r_col.rename(f"{strat_name}_{idx_cfg}")
                 all_ret_cols.append(col_series)
                 if strat_name == args.strategy:
@@ -1326,6 +1392,46 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             else:
                 mt_note = "No parameter grids configured for multiple-testing adjustment."
 
+    # 9b. Optional frozen baseline comparison at 1x and 2x costs (Q2, R5, R12; never recorded in ledger)
+    baseline_cfg = cfg.get("baseline")
+    baseline_res_1x: dict | None = None
+    baseline_res_2x: dict | None = None
+    baseline_strategy: str | None = None
+    baseline_params: dict | None = None
+    if isinstance(baseline_cfg, dict) and baseline_cfg.get("strategy"):
+        baseline_strategy = str(baseline_cfg["strategy"])
+        baseline_params = dict(baseline_cfg.get("params") or {})
+        baseline_res_1x = backtest(
+            strategy=baseline_strategy,
+            params=baseline_params,
+            cfg=cfg,
+            split_name=args.split,
+            fee=fee,
+            slippage=slippage,
+            loaded_data=loaded_data,
+        )
+        baseline_res_2x = backtest(
+            strategy=baseline_strategy,
+            params=baseline_params,
+            cfg=cfg,
+            split_name=args.split,
+            fee=2.0 * fee,
+            slippage=2.0 * slippage,
+            loaded_data=loaded_data,
+        )
+
+    # 9c. Optional project-wide DSR ledgers (Q3, R5)
+    project_ledgers_cfg = val_cfg.get("project_ledgers")
+    project_ledger_lists: list[list[dict]] | None = None
+    project_ledger_names: list[str] | None = None
+    if project_ledgers_cfg:
+        project_ledger_names = [str(name) for name in project_ledgers_cfg]
+        project_ledger_lists = []
+        for name in project_ledger_names:
+            p_led = Path(name)
+            resolved_p = p_led if p_led.is_absolute() else (runs_dir / p_led)
+            project_ledger_lists.append(trials.load(path=resolved_p))
+
     ledger_entries = trials.load(path=lp)
     stats_result = validation.statistics_section(
         base_res=base_res,
@@ -1346,21 +1452,17 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         mt_note=mt_note,
         mt_rng=np.random.default_rng(seed + 1),
         mt_benchmark="buy_hold_vol_matched",
+        base_res_2x=res_2x if baseline_res_1x is not None else None,
+        baseline_res_1x=baseline_res_1x,
+        baseline_res_2x=baseline_res_2x,
+        baseline_strategy=baseline_strategy,
+        baseline_params=baseline_params,
+        baseline_rng=np.random.default_rng(seed + 2) if baseline_res_1x is not None else None,
+        project_ledger_lists=project_ledger_lists,
+        project_ledger_names=project_ledger_names,
     )
 
     # 10. Spec Section 10 criteria
-    res_2x = results_by_mult.get(2.0)
-    if res_2x is None:
-        res_2x = backtest(
-            strategy=args.strategy,
-            params=params,
-            cfg=cfg,
-            split_name=args.split,
-            fee=2.0 * fee,
-            slippage=2.0 * slippage,
-            loaded_data=loaded_data,
-        )
-
     per_coin_criteria_input = {
         sym: {
             "metrics": base_res["symbol_metrics"][sym],
@@ -1394,48 +1496,98 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         holdout_gate=holdout_gate_result,
     )
 
-    validation_payload = validation.sanitize_json(
-        {
-            "strategy": args.strategy,
-            "params": params,
-            "split": args.split,
-            "interval": interval,
-            "periods_per_year": ppy,
-            "symbols": symbols,
-            "seed": seed,
-            "random_runs": random_runs,
-            "buy_hold": {
-                "per_coin": bh_res["symbol_metrics"],
-                "portfolio": bh_res["portfolio_metrics"],
-            },
-            "cost_sensitivity": cost_sensitivity,
-            "break_even": {
-                "per_coin": break_even_per_coin,
-                "portfolio": break_even_portfolio,
-            },
-            "coin_contribution": coin_contrib,
-            "param_sensitivity": {
-                "shift": param_shift,
-                "neighbours": neighbour_entries,
-                "collapsed_per_coin": collapsed_per_coin,
-                "collapsed_portfolio": collapsed_portfolio,
-            },
-            "timing_sensitivity": timing_sensitivity,
-            "random_baseline": random_baseline_summary,
-            "yearly": {
-                "per_coin": yearly_per_coin,
-                "portfolio": yearly_portfolio,
-            },
-            "circuit_breaker": {
-                "reference_only": True,
-                "thresholds": cb_thresholds,
-                "per_coin": cb_per_coin,
-                "portfolio": cb_portfolio,
-            },
-            "criteria": criteria_result,
-            "statistics": stats_result,
+    # 10b. ML classification diagnostics (R6) and ML criteria block (Q4, Q5, R7)
+    ml_diagnostics: dict | None = None
+    ml_criteria_result: dict | None = None
+    if args.strategy == "ml_walkforward":
+        min_hist = int(params.get("min_history_months", 12))
+        symbol_probas = {
+            sym: ml.walk_forward_proba(
+                warmup_dfs[sym],
+                model=str(params["model"]),
+                H=int(params["H"]),
+                min_history_months=min_hist,
+                cache_dir=ml.default_cache_dir(),
+            )
+            for sym in symbols
         }
-    )
+        ml_diagnostics = ml.classification_diagnostics(
+            symbol_probas=symbol_probas,
+            symbol_split_dfs=split_dfs,
+            H=int(params["H"]),
+        )
+        if args.split != "holdout":
+            data_shas = {sym: loaded_data[sym][2] for sym in symbols}
+            controls_obj, controls_file = find_latest_controls(
+                runs_dir=runs_dir,
+                params=params,
+                config_sha256=report.config_sha256(cfg),
+                split_name=args.split,
+                data_sha256=data_shas,
+            )
+            max_tpy = float(val_cfg.get("max_trades_per_coin_year", 60.0))
+            ml_criteria_result = validation.ml_criteria(
+                criteria_result=criteria_result,
+                symbol_metrics=base_res["symbol_metrics"],
+                portfolio_metrics=base_res["portfolio_metrics"],
+                bh_symbol_metrics=bh_res["symbol_metrics"],
+                bh_portfolio_metrics=bh_res["portfolio_metrics"],
+                statistics=stats_result,
+                controls=controls_obj,
+                controls_path=str(controls_file) if controls_file is not None else None,
+                max_trades_per_coin_year=max_tpy,
+            )
+
+    param_sensitivity_payload: dict[str, object] = {
+        "shift": param_shift,
+        "neighbours": neighbour_entries,
+        "collapsed_per_coin": collapsed_per_coin,
+        "collapsed_portfolio": collapsed_portfolio,
+    }
+    if args.strategy == "ml_walkforward":
+        param_sensitivity_payload["mode"] = "grid_neighbours"
+
+    raw_validation_payload: dict[str, object] = {
+        "strategy": args.strategy,
+        "params": params,
+        "split": args.split,
+        "interval": interval,
+        "periods_per_year": ppy,
+        "symbols": symbols,
+        "seed": seed,
+        "random_runs": random_runs,
+        "buy_hold": {
+            "per_coin": bh_res["symbol_metrics"],
+            "portfolio": bh_res["portfolio_metrics"],
+        },
+        "cost_sensitivity": cost_sensitivity,
+        "break_even": {
+            "per_coin": break_even_per_coin,
+            "portfolio": break_even_portfolio,
+        },
+        "coin_contribution": coin_contrib,
+        "param_sensitivity": param_sensitivity_payload,
+        "timing_sensitivity": timing_sensitivity,
+        "random_baseline": random_baseline_summary,
+        "yearly": {
+            "per_coin": yearly_per_coin,
+            "portfolio": yearly_portfolio,
+        },
+        "circuit_breaker": {
+            "reference_only": True,
+            "thresholds": cb_thresholds,
+            "per_coin": cb_per_coin,
+            "portfolio": cb_portfolio,
+        },
+        "criteria": criteria_result,
+        "statistics": stats_result,
+    }
+    if ml_diagnostics is not None:
+        raw_validation_payload["ml_diagnostics"] = ml_diagnostics
+    if ml_criteria_result is not None:
+        raw_validation_payload["ml_criteria"] = ml_criteria_result
+
+    validation_payload = validation.sanitize_json(raw_validation_payload)
 
     extra_sections = validation.render_validation_sections(validation_payload)
     run_dir = report.write_run(
@@ -1474,6 +1626,409 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     print(f"Validation run written to {run_dir}")
     print(f"Verdict ({args.split}): {criteria_result['verdict']}")
     print(f"Statistical tier ({args.split}): {criteria_result['statistical_tier']}")
+    if ml_criteria_result is not None:
+        print(f"ML verdict ({args.split}): {ml_criteria_result['verdict']}")
+    return 0
+
+
+def _portfolio_sharpe_from_symbol_signals(
+    split_dfs: dict[str, pd.DataFrame],
+    split_signals: dict[str, np.ndarray],
+    symbols: list[str],
+    fee: float,
+    slippage: float,
+    initial: float,
+    ppy: float,
+) -> tuple[float, bool]:
+    """Run engine per coin, combine portfolio, and return (sharpe, is_zero_trade)."""
+    symbol_equities: dict[str, pd.Series] = {}
+    symbol_trades: dict[str, list[dict]] = {}
+    for sym in symbols:
+        sdf = split_dfs[sym]
+        eq_arr, raw_trades = engine.run(
+            sdf["open"].to_numpy(),
+            sdf["close"].to_numpy(),
+            split_signals[sym],
+            fee=fee,
+            slippage=slippage,
+            initial=initial,
+        )
+        symbol_equities[sym] = pd.Series(eq_arr, index=sdf.index, name="equity")
+        annotated: list[dict] = []
+        for trade in raw_trades:
+            row = dict(trade)
+            row["date"] = sdf.index[int(trade["index"])].isoformat()
+            annotated.append(row)
+        symbol_trades[sym] = annotated
+
+    port_equity = portfolio.combine(symbol_equities, initial=initial)
+    port_trades: list[dict] = []
+    for sym, tlist in symbol_trades.items():
+        eq_idx = symbol_equities[sym].index
+        for trade in tlist:
+            ts = eq_idx[int(trade["index"])]
+            prow = dict(trade)
+            prow["symbol"] = sym
+            prow["index"] = int(port_equity.index.get_loc(ts))
+            port_trades.append(prow)
+    port_trades.sort(key=lambda r: (r["date"], r["symbol"]))
+
+    if len(port_trades) == 0:
+        return 0.0, True
+
+    pm = metrics.compute(
+        port_equity,
+        port_trades,
+        initial=initial * len(symbols),
+        n_symbols=len(symbols) if symbols else None,
+        periods_per_year=ppy,
+    )
+    shp = pm.get("sharpe")
+    if shp is None or not math.isfinite(float(shp)):
+        return 0.0, True
+    return float(shp), False
+
+
+def _estimate_btc_train_vol(
+    loaded_data: dict[str, tuple[pd.DataFrame, Path, str]],
+    cfg: dict,
+    default_sigma: float = 0.007,
+) -> float:
+    """Estimate 1h log-return volatility of BTC (or first symbol) on train split, else fallback."""
+    if not loaded_data:
+        return float(default_sigma)
+    ref_sym = "BTCUSDT" if "BTCUSDT" in loaded_data else next(iter(loaded_data.keys()))
+    df = loaded_data[ref_sym][0]
+    try:
+        _, train_df = split(df, cfg, "train")
+    except ValueError:
+        train_df = df
+    if len(train_df) < 3:
+        return float(default_sigma)
+    close = train_df["close"].astype("float64")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lr = np.log(close / close.shift(1)).to_numpy(dtype=np.float64)
+    lr = lr[np.isfinite(lr)]
+    if len(lr) < 2:
+        return float(default_sigma)
+    vol = float(np.std(lr, ddof=1))
+    return vol if (math.isfinite(vol) and vol > 0.0) else float(default_sigma)
+
+
+def run_label_shuffle_control(
+    params: dict,
+    cfg: dict,
+    split_name: str,
+    loaded_data: dict[str, tuple[pd.DataFrame, Path, str]],
+    n_runs: int,
+    seed: int,
+) -> dict:
+    """Run block-shuffled label control on the requested split (Q6a, R10)."""
+    symbols = list(cfg["market"]["symbols"])
+    interval = cfg["market"].get("interval", "1d")
+    ppy = timeframe.periods_per_year(interval)
+    fee = float(cfg["costs"]["fee_per_side"])
+    slippage = float(cfg["costs"]["slippage_per_side"])
+    initial = float(cfg["capital"]["initial_usdt"])
+
+    model = str(params["model"])
+    h_int = int(params["H"])
+    p_in = float(params["p_in"])
+    p_out = float(params["p_out"])
+    min_hist = int(params.get("min_history_months", 12))
+
+    base_res = backtest(
+        strategy="ml_walkforward",
+        params=params,
+        cfg=cfg,
+        split_name=split_name,
+        fee=fee,
+        slippage=slippage,
+        loaded_data=loaded_data,
+    )
+    real_sharpe = base_res["portfolio_metrics"].get("sharpe")
+
+    split_dfs: dict[str, pd.DataFrame] = {}
+    coin_states: dict[str, dict] = {}
+    for sym in symbols:
+        df = loaded_data[sym][0]
+        warmup_df, split_df = split(df, cfg, split_name)
+        if split_df.empty:
+            raise ValueError(f"No rows for {sym} in split {split_name!r}")
+        split_dfs[sym] = split_df
+        coin_states[sym] = ml.prepare_shuffle_coin_state(
+            warmup_df=warmup_df,
+            split_df=split_df,
+            model=model,
+            H=h_int,
+            min_history_months=min_hist,
+            cache_dir=ml.default_cache_dir(),
+        )
+
+    sharpes: list[float] = []
+    n_zero_trade = 0
+    for run_idx in range(int(n_runs)):
+        run_rng = np.random.default_rng(int(seed) + 10 + run_idx)
+        split_signals: dict[str, np.ndarray] = {}
+        for sym in symbols:
+            proba = ml.shuffled_walk_forward_proba(
+                coin_states[sym], model=model, H=h_int, rng=run_rng
+            )
+            full_sig = ml.positions_from_proba(proba, p_in=p_in, p_out=p_out)
+            split_signals[sym] = full_sig.loc[split_dfs[sym].index].to_numpy()
+        shp, is_zero = _portfolio_sharpe_from_symbol_signals(
+            split_dfs=split_dfs,
+            split_signals=split_signals,
+            symbols=symbols,
+            fee=fee,
+            slippage=slippage,
+            initial=initial,
+            ppy=ppy,
+        )
+        if is_zero:
+            n_zero_trade += 1
+        sharpes.append(shp)
+
+    arr = np.asarray(sharpes, dtype=np.float64)
+    p95 = float(np.percentile(arr, 95)) if len(arr) > 0 else None
+    mean_shp = float(np.mean(arr)) if len(arr) > 0 else None
+    std_shp = float(np.std(arr, ddof=1)) if len(arr) >= 2 else (0.0 if len(arr) == 1 else None)
+    p_val = (
+        float(np.mean(arr >= float(real_sharpe)))
+        if (validation._is_finite_num(real_sharpe) and len(arr) > 0)
+        else None
+    )
+    m3 = bool(validation._is_finite_num(real_sharpe) and p95 is not None and float(real_sharpe) > p95)
+
+    return {
+        "n_runs": int(n_runs),
+        "n_zero_trade": int(n_zero_trade),
+        "real_sharpe": real_sharpe,
+        "p95_sharpe": p95,
+        "mean_sharpe": mean_shp,
+        "std_sharpe": std_shp,
+        "p_value": p_val,
+        "m3": m3,
+        "sharpes": sharpes,
+    }
+
+
+def run_random_walk_control(
+    params: dict,
+    cfg: dict,
+    split_name: str,
+    loaded_data: dict[str, tuple[pd.DataFrame, Path, str]],
+    n_runs: int,
+    seed: int,
+    sigma: float | None = None,
+) -> dict:
+    """Run martingale GBM random-walk control pipeline (Q6b, R9)."""
+    symbols = list(cfg["market"]["symbols"])
+    interval = cfg["market"].get("interval", "1d")
+    ppy = timeframe.periods_per_year(interval)
+    interval_td = timeframe.interval_timedelta(interval)
+    fee = float(cfg["costs"]["fee_per_side"])
+    slippage = float(cfg["costs"]["slippage_per_side"])
+    initial = float(cfg["capital"]["initial_usdt"])
+
+    model = str(params["model"])
+    h_int = int(params["H"])
+    p_in = float(params["p_in"])
+    p_out = float(params["p_out"])
+    min_hist = int(params.get("min_history_months", 12))
+
+    sigma_val = (
+        float(sigma)
+        if sigma is not None
+        else _estimate_btc_train_vol(loaded_data, cfg, default_sigma=0.007)
+    )
+
+    ref_df = loaded_data[symbols[0]][0]
+    _, ref_split_df = split(ref_df, cfg, split_name)
+    if ref_split_df.empty:
+        raise ValueError(f"No rows for {symbols[0]} in split {split_name!r}")
+
+    val_start = pd.Timestamp(ref_split_df.index[0])
+    val_end = pd.Timestamp(ref_split_df.index[-1])
+    synth_start = val_start - pd.DateOffset(months=min_hist)
+    synth_idx = pd.date_range(synth_start, val_end, freq=interval_td)
+    val_idx = synth_idx[synth_idx >= val_start]
+
+    n_coins = len(symbols)
+    synth_symbols = [f"SYNTH{i}" for i in range(n_coins)]
+
+    sharpes: list[float] = []
+    n_zero_trade = 0
+    for run_idx in range(int(n_runs)):
+        run_rng = np.random.default_rng(int(seed) + 100 + run_idx)
+        split_dfs: dict[str, pd.DataFrame] = {}
+        split_signals: dict[str, np.ndarray] = {}
+        for s_sym in synth_symbols:
+            syn_df = ml.generate_random_walk_ohlcv(synth_idx, sigma=sigma_val, rng=run_rng)
+            proba = ml.walk_forward_proba(
+                syn_df,
+                model=model,
+                H=h_int,
+                min_history_months=min_hist,
+                cache_dir=None,
+            )
+            full_sig = ml.positions_from_proba(proba, p_in=p_in, p_out=p_out)
+            split_dfs[s_sym] = syn_df.loc[val_idx]
+            split_signals[s_sym] = full_sig.loc[val_idx].to_numpy()
+        shp, is_zero = _portfolio_sharpe_from_symbol_signals(
+            split_dfs=split_dfs,
+            split_signals=split_signals,
+            symbols=synth_symbols,
+            fee=fee,
+            slippage=slippage,
+            initial=initial,
+            ppy=ppy,
+        )
+        if is_zero:
+            n_zero_trade += 1
+        sharpes.append(shp)
+
+    arr = np.asarray(sharpes, dtype=np.float64)
+    n_r = len(arr)
+    mean_shp = float(np.mean(arr)) if n_r > 0 else None
+    std_shp = float(np.std(arr, ddof=1)) if n_r >= 2 else (0.0 if n_r == 1 else None)
+    if n_r >= 2 and mean_shp is not None and std_shp is not None:
+        suspicious = bool(mean_shp > 0.0 and mean_shp > 2.0 * std_shp / math.sqrt(float(n_r)))
+    elif n_r == 1 and mean_shp is not None:
+        suspicious = bool(abs(mean_shp) > 0.5)
+    else:
+        suspicious = False
+
+    return {
+        "n_runs": int(n_runs),
+        "n_coins": int(n_coins),
+        "n_zero_trade": int(n_zero_trade),
+        "sigma": sigma_val,
+        "mean_sharpe": mean_shp,
+        "std_sharpe": std_shp,
+        "suspicious": suspicious,
+        "sharpes": sharpes,
+    }
+
+
+def _cmd_ml_controls(args: argparse.Namespace) -> int:
+    runs_dir = _resolve_runs_dir()
+    cfg = load_config(args.config)
+
+    if args.split == "train_wf":
+        wf_err = _validate_train_wf_config(cfg)
+        if wf_err != 0:
+            return wf_err
+
+    try:
+        params = json.loads(args.params)
+    except json.JSONDecodeError as exc:
+        print(f"Error: invalid JSON for --params: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(params, dict):
+        print("Error: --params must be a JSON object", file=sys.stderr)
+        return 2
+
+    empty_df = pd.DataFrame(
+        {
+            "open": pd.Series(dtype="float64"),
+            "high": pd.Series(dtype="float64"),
+            "low": pd.Series(dtype="float64"),
+            "close": pd.Series(dtype="float64"),
+        }
+    )
+    try:
+        STRATEGIES["ml_walkforward"](empty_df, **params)
+    except (TypeError, ValueError) as exc:
+        print(f"Error: invalid ml_walkforward --params: {exc}", file=sys.stderr)
+        return 2
+
+    val_cfg = {**validation.DEFAULT_VALIDATION_CFG, **(cfg.get("validation") or {})}
+    seed = int(val_cfg["seed"])
+    model = str(params["model"])
+
+    if args.shuffle_runs is not None:
+        n_shuffle_runs = int(args.shuffle_runs)
+    else:
+        shuf_cfg = val_cfg.get("shuffle_runs") or {}
+        if isinstance(shuf_cfg, dict) and model in shuf_cfg:
+            n_shuffle_runs = int(shuf_cfg[model])
+        else:
+            n_shuffle_runs = 100 if model == "logit_l2" else 50
+
+    if args.random_walk_runs is not None:
+        n_rw_runs = int(args.random_walk_runs)
+    else:
+        n_rw_runs = int(val_cfg.get("random_walk_runs", 10))
+
+    symbols = list(cfg["market"]["symbols"])
+    interval = cfg["market"].get("interval", "1d")
+
+    loaded_data: dict[str, tuple[pd.DataFrame, Path, str]] = {}
+    split_dfs: dict[str, pd.DataFrame] = {}
+    for sym in symbols:
+        df = data.load(sym, interval=interval)
+        p = data.processed_path(sym, interval=interval)
+        loaded_data[sym] = (df, p, data.file_sha256(p))
+        _, sdf = split(df, cfg, args.split)
+        if sdf.empty:
+            raise ValueError(f"No rows for {sym} in split {args.split!r}")
+        split_dfs[sym] = sdf
+
+    shuffle_res = run_label_shuffle_control(
+        params=params,
+        cfg=cfg,
+        split_name=args.split,
+        loaded_data=loaded_data,
+        n_runs=n_shuffle_runs,
+        seed=seed,
+    )
+    rw_res = run_random_walk_control(
+        params=params,
+        cfg=cfg,
+        split_name=args.split,
+        loaded_data=loaded_data,
+        n_runs=n_rw_runs,
+        seed=seed,
+    )
+
+    now_utc = datetime.now(timezone.utc)
+    ts_slug = now_utc.strftime("%Y%m%dT%H%M%SZ")
+    interval_suffix = "" if interval == "1d" else f"_{interval}"
+    out_dir = report.create_unique_dir(runs_dir / f"{ts_slug}_ml_controls{interval_suffix}")
+
+    payload = validation.sanitize_json(
+        {
+            "timestamp_utc": now_utc.isoformat(),
+            "strategy": "ml_walkforward",
+            "params": params,
+            "canonical_params": trials.canonical_params(params),
+            "config_sha256": report.config_sha256(cfg),
+            "split": args.split,
+            "interval": interval,
+            "seed": seed,
+            "data_sha256": {sym: loaded_data[sym][2] for sym in symbols},
+            "split_data_sha256": {sym: split_sha256(split_dfs[sym]) for sym in symbols},
+            "shuffle": shuffle_res,
+            "random_walk": rw_res,
+        }
+    )
+    controls_path = out_dir / "controls.json"
+    with open(controls_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, allow_nan=False)
+
+    print(f"ML controls written to {controls_path}")
+    print(
+        f"Shuffle control ({args.split}, n={n_shuffle_runs}): "
+        f"real={shuffle_res['real_sharpe']}, p95={shuffle_res['p95_sharpe']}, "
+        f"m3={'PASS' if shuffle_res['m3'] else 'FAIL'} "
+        f"(zero_trade={shuffle_res['n_zero_trade']})"
+    )
+    print(
+        f"Random-walk control (n={n_rw_runs}, sigma={rw_res['sigma']:.4f}): "
+        f"mean={rw_res['mean_sharpe']}, std={rw_res['std_sharpe']}, "
+        f"suspicious={'YES' if rw_res['suspicious'] else 'NO'}"
+    )
     return 0
 
 
@@ -1571,6 +2126,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow running --split test/holdout with uncommitted changes or unknown git status",
     )
     p_val.set_defaults(func=_cmd_validate)
+
+    p_ctrl = subparsers.add_parser(
+        "ml-controls",
+        help="Run label-shuffle and random-walk controls for ml_walkforward (SPEC 17.5)",
+    )
+    p_ctrl.add_argument(
+        "--params",
+        required=True,
+        help="ml_walkforward parameters as a JSON object string",
+    )
+    p_ctrl.add_argument("--config", default=DEFAULT_CONFIG, help="Path to YAML config file")
+    p_ctrl.add_argument(
+        "--split",
+        default="validation",
+        choices=["train", "train_wf", "validation"],
+        help="Data split to evaluate (default: validation)",
+    )
+    p_ctrl.add_argument(
+        "--shuffle-runs",
+        type=int,
+        default=None,
+        help="Override number of label-shuffle runs (default: validation.shuffle_runs[model])",
+    )
+    p_ctrl.add_argument(
+        "--random-walk-runs",
+        type=int,
+        default=None,
+        help="Override number of random-walk runs (default: validation.random_walk_runs or 10)",
+    )
+    p_ctrl.set_defaults(func=_cmd_ml_controls)
 
     return parser
 

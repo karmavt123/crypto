@@ -313,8 +313,9 @@ def param_neighbours(
     strategy: str,
     params: dict[str, Any] | None,
     shift: float,
+    grid: dict[str, Any] | list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate +/-shift single-parameter neighbours, filtering invalid/duplicate configs."""
+    """Generate +/-shift single-parameter neighbours (or grid-adjacent neighbours for ml_walkforward)."""
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}")
     if shift < 0.0:
@@ -331,6 +332,128 @@ def param_neighbours(
             "close": pd.Series(dtype="float64"),
         }
     )
+
+    if strategy == "ml_walkforward":
+        if grid is None:
+            return []
+        axes = ("H", "p_in", "p_out")
+        seen_ml: set[str] = {json.dumps(params, sort_keys=True, separators=(",", ":"))}
+        neighbours_ml: list[dict[str, Any]] = []
+        if isinstance(grid, dict):
+            models_spec = grid.get("model")
+            if models_spec is not None:
+                allowed_models = (
+                    list(models_spec)
+                    if isinstance(models_spec, (list, tuple))
+                    else [models_spec]
+                )
+                if params.get("model") not in allowed_models:
+                    return []
+            for ax in axes:
+                if ax not in params or ax not in grid:
+                    continue
+                raw_vals = grid[ax]
+                vals_list = list(raw_vals) if isinstance(raw_vals, (list, tuple)) else [raw_vals]
+                uniq_by_num: dict[float, Any] = {}
+                for v in vals_list:
+                    if isinstance(v, bool) or not isinstance(
+                        v, (int, float, np.integer, np.floating)
+                    ):
+                        continue
+                    uniq_by_num[float(v)] = v
+                sorted_nums = sorted(uniq_by_num.keys())
+                cur_num = float(params[ax])
+                lower = [
+                    x
+                    for x in sorted_nums
+                    if x < cur_num and not math.isclose(x, cur_num, rel_tol=1e-9, abs_tol=1e-12)
+                ]
+                upper = [
+                    x
+                    for x in sorted_nums
+                    if x > cur_num and not math.isclose(x, cur_num, rel_tol=1e-9, abs_tol=1e-12)
+                ]
+                adj_vals: list[Any] = []
+                if lower:
+                    adj_vals.append(uniq_by_num[lower[-1]])
+                if upper:
+                    adj_vals.append(uniq_by_num[upper[0]])
+                for new_val in adj_vals:
+                    cand = dict(params)
+                    cand[ax] = new_val
+                    canon = json.dumps(cand, sort_keys=True, separators=(",", ":"))
+                    if canon in seen_ml:
+                        continue
+                    try:
+                        strategy_fn(empty_df, **cand)
+                    except ValueError:
+                        continue
+                    seen_ml.add(canon)
+                    neighbours_ml.append(cand)
+        else:
+            grid_list = [dict(g) for g in grid if isinstance(g, dict)]
+            cur_model = params.get("model")
+            for ax in axes:
+                if ax not in params:
+                    continue
+                other_axes = [a for a in axes if a != ax]
+                cur_num = float(params[ax])
+                cand_by_num: dict[float, dict[str, Any]] = {}
+                for g in grid_list:
+                    if g.get("model") != cur_model or ax not in g:
+                        continue
+                    match_others = True
+                    for oa in other_axes:
+                        if oa in params or oa in g:
+                            if oa not in params or oa not in g:
+                                match_others = False
+                                break
+                            if not math.isclose(
+                                float(g[oa]), float(params[oa]), rel_tol=1e-9, abs_tol=1e-12
+                            ):
+                                match_others = False
+                                break
+                    if not match_others:
+                        continue
+                    extra_ok = True
+                    for k in set(params.keys()) & set(g.keys()):
+                        if k in axes or k == "model":
+                            continue
+                        if g[k] != params[k]:
+                            extra_ok = False
+                            break
+                    if not extra_ok:
+                        continue
+                    v = g[ax]
+                    if isinstance(v, bool) or not isinstance(
+                        v, (int, float, np.integer, np.floating)
+                    ):
+                        continue
+                    cand_by_num[float(v)] = g
+                sorted_nums = sorted(cand_by_num.keys())
+                lower = [
+                    x
+                    for x in sorted_nums
+                    if x < cur_num and not math.isclose(x, cur_num, rel_tol=1e-9, abs_tol=1e-12)
+                ]
+                upper = [
+                    x
+                    for x in sorted_nums
+                    if x > cur_num and not math.isclose(x, cur_num, rel_tol=1e-9, abs_tol=1e-12)
+                ]
+                targets = ([lower[-1]] if lower else []) + ([upper[0]] if upper else [])
+                for target in targets:
+                    cand = dict(cand_by_num[target])
+                    canon = json.dumps(cand, sort_keys=True, separators=(",", ":"))
+                    if canon in seen_ml:
+                        continue
+                    try:
+                        strategy_fn(empty_df, **cand)
+                    except ValueError:
+                        continue
+                    seen_ml.add(canon)
+                    neighbours_ml.append(cand)
+        return neighbours_ml
 
     seen: set[str] = {json.dumps(params, sort_keys=True, separators=(",", ":"))}
     neighbours: list[dict[str, Any]] = []
@@ -976,6 +1099,106 @@ def criteria(
     return result
 
 
+def ml_criteria(
+    criteria_result: dict[str, Any],
+    symbol_metrics: dict[str, dict[str, Any]],
+    portfolio_metrics: dict[str, Any],
+    bh_symbol_metrics: dict[str, dict[str, Any]],
+    bh_portfolio_metrics: dict[str, Any],
+    statistics: dict[str, Any] | None = None,
+    controls: dict[str, Any] | None = None,
+    controls_path: str | None = None,
+    max_trades_per_coin_year: float = 60.0,
+) -> dict[str, Any]:
+    """Evaluate SPEC 17.6 ML criteria block (m1, m2, m3, m5) and exposure vs B&H."""
+    m1 = bool(criteria_result.get("worth_further_study") is True)
+
+    bc = (statistics or {}).get("baseline_comparison")
+    m2: bool | None = bool(bc.get("m2") is True) if isinstance(bc, dict) else None
+
+    m3: bool | str = "not run"
+    controls_summary: dict[str, Any] | None = None
+    if isinstance(controls, dict):
+        shuf = controls.get("shuffle")
+        rw = controls.get("random_walk")
+        if isinstance(shuf, dict) and shuf.get("m3") is not None:
+            m3 = bool(shuf["m3"])
+        controls_summary = {
+            "timestamp_utc": controls.get("timestamp_utc"),
+            "shuffle": (
+                {
+                    "real_sharpe": shuf.get("real_sharpe"),
+                    "p95_sharpe": shuf.get("p95_sharpe"),
+                    "n_runs": shuf.get("n_runs"),
+                    "n_zero_trade": shuf.get("n_zero_trade"),
+                    "m3": shuf.get("m3"),
+                }
+                if isinstance(shuf, dict)
+                else None
+            ),
+            "random_walk": (
+                {
+                    "mean_sharpe": rw.get("mean_sharpe"),
+                    "std_sharpe": rw.get("std_sharpe"),
+                    "n_runs": rw.get("n_runs"),
+                    "suspicious": rw.get("suspicious"),
+                }
+                if isinstance(rw, dict)
+                else None
+            ),
+        }
+
+    max_tpy = float(max_trades_per_coin_year)
+    m5_per_coin: dict[str, dict[str, Any]] = {}
+    for sym, sm in symbol_metrics.items():
+        tpy = sm.get("trades_per_year")
+        passed_sym = _is_finite_num(tpy) and float(tpy) <= max_tpy
+        m5_per_coin[sym] = {
+            "trades_per_year": tpy,
+            "max_trades_per_coin_year": max_tpy,
+            "passed": passed_sym,
+        }
+    m5 = bool(m5_per_coin) and all(v["passed"] for v in m5_per_coin.values())
+
+    exposure = {
+        "per_coin": {
+            sym: {
+                "strategy": symbol_metrics[sym].get("exposure"),
+                "buy_hold": (bh_symbol_metrics.get(sym) or {}).get("exposure"),
+            }
+            for sym in symbol_metrics
+        },
+        "portfolio": {
+            "strategy": portfolio_metrics.get("exposure"),
+            "buy_hold": bh_portfolio_metrics.get("exposure"),
+        },
+    }
+
+    all_pass = (m1 is True) and (m2 is True) and (m3 is True) and (m5 is True)
+    if all_pass:
+        verdict = "worth further study (ML)"
+    elif m1 is True and m2 is True and m5 is True and m3 == "not run":
+        verdict = "incomplete (m3 not run)"
+    else:
+        verdict = "does not pass (ML)"
+
+    return {
+        "checks": {
+            "m1": m1,
+            "m2": m2,
+            "m3": m3,
+            "m5": m5,
+        },
+        "m5_per_coin": m5_per_coin,
+        "max_trades_per_coin_year": max_tpy,
+        "exposure": exposure,
+        "controls_path": controls_path,
+        "controls_summary": controls_summary,
+        "passed": all_pass,
+        "verdict": verdict,
+    }
+
+
 def daily_returns(equity: pd.Series) -> pd.Series:
     """Resample equity to last observation per UTC day and return simple daily returns.
 
@@ -1292,6 +1515,107 @@ def trial_sharpe_variance(
     if not math.isfinite(var):
         return None, count
     return var, count
+
+
+def project_ledger_stats(
+    current_entries: list[dict[str, Any]],
+    project_ledger_lists: list[list[dict[str, Any]]],
+    selection_split: str = "train",
+    min_trades_inference: int = 0,
+) -> tuple[int, float | None, int]:
+    """Compute deduplicated trial count N and pooled selection-split Sharpe variance across ledgers (Q3, R5)."""
+    seen_configs: set[tuple[str, str]] = set()
+    for entry in current_entries:
+        seen_configs.add((str(entry["strategy"]), trials.canonical_params(entry.get("params"))))
+    for ext_entries in project_ledger_lists:
+        for entry in ext_entries:
+            seen_configs.add((str(entry["strategy"]), trials.canonical_params(entry.get("params"))))
+
+    mt = int(min_trades_inference)
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+
+    for ext_entries in project_ledger_lists:
+        ext_split = (
+            "train_wf"
+            if any(e.get("split") == "train_wf" for e in ext_entries)
+            else "train"
+        )
+        for entry in ext_entries:
+            if entry.get("split") != ext_split:
+                continue
+            key = (str(entry["strategy"]), trials.canonical_params(entry.get("params")))
+            latest[key] = entry
+
+    for entry in current_entries:
+        if entry.get("split") != selection_split:
+            continue
+        key = (str(entry["strategy"]), trials.canonical_params(entry.get("params")))
+        latest[key] = entry
+
+    vals: list[float] = []
+    for entry in latest.values():
+        nt = entry.get("num_trades")
+        if mt > 0 and nt is not None and int(nt) < mt:
+            continue
+        sd = entry.get("sharpe_daily")
+        if _is_finite_num(sd):
+            vals.append(float(sd))
+
+    count = len(vals)
+    if count < 2:
+        return len(seen_configs), None, count
+    var = float(np.var(np.asarray(vals, dtype=np.float64), ddof=1))
+    if not math.isfinite(var):
+        return len(seen_configs), None, count
+    return len(seen_configs), var, count
+
+
+def baseline_comparison(
+    strat_res_1x: dict[str, Any],
+    strat_res_2x: dict[str, Any],
+    baseline_res_1x: dict[str, Any],
+    baseline_res_2x: dict[str, Any],
+    baseline_strategy: str,
+    baseline_params: dict[str, Any] | None,
+    n_boot: int,
+    mean_block: float,
+    rng: Any,
+) -> dict[str, Any]:
+    """Compare strategy against a frozen baseline at 1x and 2x costs (Q2, R12)."""
+    s1 = strat_res_1x["portfolio_metrics"].get("sharpe")
+    b1 = baseline_res_1x["portfolio_metrics"].get("sharpe")
+    s2 = strat_res_2x["portfolio_metrics"].get("sharpe")
+    b2 = baseline_res_2x["portfolio_metrics"].get("sharpe")
+
+    pass_1x = _is_finite_num(s1) and _is_finite_num(b1) and float(s1) >= float(b1)
+    pass_2x = _is_finite_num(s2) and _is_finite_num(b2) and float(s2) >= float(b2)
+    m2 = bool(pass_1x and pass_2x)
+
+    strat_r, base_r = _aligned_daily_returns(
+        strat_res_1x["portfolio_equity"],
+        baseline_res_1x["portfolio_equity"],
+    )
+    boot = bootstrap_ci(
+        strat_r=strat_r,
+        bh_r=base_r,
+        n_boot=n_boot,
+        mean_block=mean_block,
+        rng=rng,
+    )
+
+    return {
+        "baseline_strategy": str(baseline_strategy),
+        "baseline_params": dict(baseline_params or {}),
+        "strategy_sharpe_1x": s1,
+        "baseline_sharpe_1x": b1,
+        "strategy_sharpe_2x": s2,
+        "baseline_sharpe_2x": b2,
+        "pass_1x": pass_1x,
+        "pass_2x": pass_2x,
+        "m2": m2,
+        "sharpe_diff_ci": boot["sharpe_diff"],
+        "bootstrap": boot,
+    }
 
 
 def _batch_sharpe_from_sums(
@@ -1772,6 +2096,14 @@ def statistics_section(
     mt_note: str | None = None,
     mt_rng: Any = None,
     mt_benchmark: str = "buy_hold_vol_matched",
+    base_res_2x: dict[str, Any] | None = None,
+    baseline_res_1x: dict[str, Any] | None = None,
+    baseline_res_2x: dict[str, Any] | None = None,
+    baseline_strategy: str | None = None,
+    baseline_params: dict[str, Any] | None = None,
+    baseline_rng: Any = None,
+    project_ledger_lists: list[list[dict[str, Any]]] | None = None,
+    project_ledger_names: list[str] | None = None,
 ) -> dict[str, Any]:
     """Compute statistical inference (bootstrap CIs, DSR, PBO, pooled PBO, SPA/Holm, tier)."""
     val_cfg = {
@@ -1874,6 +2206,50 @@ def statistics_section(
         "multiple_testing": mt_res,
         "statistical_tier": stat_tier,
     }
+    if project_ledger_lists is not None:
+        n_proj, var_sr_proj_ledger, proj_count = project_ledger_stats(
+            ledger_entries or [],
+            project_ledger_lists,
+            selection_split=selection_split,
+            min_trades_inference=min_trades_inf,
+        )
+        if var_sr_proj_ledger is not None:
+            var_sr_proj: float | None = var_sr_proj_ledger
+            var_sr_proj_source = "pooled project ledgers"
+        else:
+            var_sr_proj = (1.0 / float(T)) if T >= 1 else None
+            var_sr_proj_source = "analytic 1/T"
+        dsr_proj = deflated_sharpe(
+            returns=strat_r,
+            n_trials=int(n_proj),
+            var_sr=var_sr_proj,
+            var_sr_source=var_sr_proj_source,
+        )
+        dsr_proj["ledger_count"] = int(proj_count)
+        dsr_proj["threshold"] = dsr_threshold
+        if project_ledger_names is not None:
+            dsr_proj["project_ledgers"] = list(project_ledger_names)
+        out["deflated_sharpe_project"] = dsr_proj
+
+    if baseline_res_1x is not None and baseline_res_2x is not None and base_res_2x is not None:
+        if baseline_rng is None:
+            b_rng = np.random.default_rng(int(val_cfg["seed"]) + 2)
+        elif isinstance(baseline_rng, (int, np.integer)):
+            b_rng = np.random.default_rng(int(baseline_rng))
+        else:
+            b_rng = baseline_rng
+        out["baseline_comparison"] = baseline_comparison(
+            strat_res_1x=base_res,
+            strat_res_2x=base_res_2x,
+            baseline_res_1x=baseline_res_1x,
+            baseline_res_2x=baseline_res_2x,
+            baseline_strategy=baseline_strategy or "baseline",
+            baseline_params=baseline_params,
+            n_boot=bootstrap_runs,
+            mean_block=bootstrap_mean_block,
+            rng=b_rng,
+        )
+
     if excluded_from_inference:
         out["excluded_from_inference"] = True
     return out
@@ -2026,15 +2402,28 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
     # 4. Parameter sensitivity
     ps = validation_data["param_sensitivity"]
     coins_collapsed = sum(1 for sym in symbols if ps["collapsed_per_coin"].get(sym))
+    is_ml_ps = (
+        validation_data.get("strategy") == "ml_walkforward"
+        or ps.get("mode") == "grid_neighbours"
+    )
+    shift_line = (
+        "- **Neighbours:** grid neighbours (same model, grid-adjacent in one of H, p_in, p_out)"
+        if is_ml_ps
+        else f"- **Shift:** ±{ps['shift'] * 100.0:.0f}%"
+    )
     lines = [
         "## Parameter Sensitivity",
         "",
-        f"- **Shift:** ±{ps['shift'] * 100.0:.0f}%",
+        shift_line,
         f"- **Portfolio-level neighbours collapsed:** {'YES' if ps['collapsed_portfolio'] else 'NO'}",
         f"- **Coins collapsed:** {coins_collapsed}/{len(symbols)}",
     ]
     if not ps["neighbours"]:
-        lines.append("- No valid numeric parameter neighbours to evaluate.")
+        lines.append(
+            "- No valid grid neighbours to evaluate."
+            if is_ml_ps
+            else "- No valid numeric parameter neighbours to evaluate."
+        )
     else:
         lines.extend(
             [
@@ -2242,6 +2631,130 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
         ]
         sections.append("\n".join(hg_lines))
 
+    # 8c. ML classification diagnostics (SPEC 17.1, R6; rendered only when present)
+    ml_diag = validation_data.get("ml_diagnostics")
+    if isinstance(ml_diag, dict):
+        md_lines = [
+            "## ML Classification Diagnostics (Diagnostic Only)",
+            "",
+            f"> **Diagnostic only (SPEC 17.1):** Out-of-sample classification metrics on bars inside the split whose label bar (`t + 1 + H`, `H={ml_diag.get('H')}`) is also inside the split. Not used as pass/fail criteria.",
+            "",
+            "| Asset | Obs | Pos Rate | Mean Proba | ROC-AUC | Log-Loss | Accuracy |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+        per_coin_diag = ml_diag.get("per_coin") or {}
+        diag_rows: list[tuple[str, dict[str, Any]]] = [
+            (sym, per_coin_diag[sym]) for sym in symbols if sym in per_coin_diag
+        ]
+        if isinstance(ml_diag.get("pooled"), dict):
+            diag_rows.append(("**pooled**", ml_diag["pooled"]))
+        for label, row in diag_rows:
+            md_lines.append(
+                f"| {label} | {row.get('n_obs', 0)} | "
+                f"{_fmt_pct(row.get('pos_rate'))} | "
+                f"{_fmt_num(row.get('mean_proba'), 4)} | "
+                f"{_fmt_num(row.get('roc_auc'), 4)} | "
+                f"{_fmt_num(row.get('log_loss'), 4)} | "
+                f"{_fmt_pct(row.get('accuracy'))} |"
+            )
+        sections.append("\n".join(md_lines))
+
+    # 8d. ML criteria block (SPEC 17.6, Q5, R7; rendered only when present)
+    ml_crit = validation_data.get("ml_criteria") or crit.get("ml_criteria")
+    if isinstance(ml_crit, dict):
+        mc_chk = ml_crit.get("checks") or {}
+
+        def _fmt_ml_chk(val: Any) -> str:
+            if val is True:
+                return "PASS"
+            if val is False:
+                return "FAIL"
+            if val is None:
+                return "N/A"
+            return str(val).upper()
+
+        max_tpy = ml_crit.get("max_trades_per_coin_year", 60.0)
+        mc_lines = [
+            "## ML Criteria (SPEC 17.6)",
+            "",
+            "| Check | Condition | Result |",
+            "|---|---|---|",
+            f"| m1 | Section 10 verdict == worth further study | **{_fmt_ml_chk(mc_chk.get('m1'))}** |",
+            f"| m2 | Portfolio Sharpe >= baseline at 1x and 2x costs | **{_fmt_ml_chk(mc_chk.get('m2'))}** |",
+            f"| m3 | Real portfolio Sharpe > p95 of block-shuffled label controls | **{_fmt_ml_chk(mc_chk.get('m3'))}** |",
+            f"| m5 | Every coin trades/year <= {_fmt_num(max_tpy, 1)} | **{_fmt_ml_chk(mc_chk.get('m5'))}** |",
+            "",
+            f"- **Overall ML verdict:** **{ml_crit.get('verdict', 'N/A')}**",
+        ]
+
+        m5_pc = ml_crit.get("m5_per_coin") or {}
+        if m5_pc:
+            mc_lines.extend(
+                [
+                    "",
+                    "### Per-Coin Trades per Year (m5)",
+                    "",
+                    "| Symbol | Trades / Year | Max Allowed | Result |",
+                    "|---|---:|---:|---|",
+                ]
+            )
+            for sym in symbols:
+                if sym not in m5_pc:
+                    continue
+                entry = m5_pc[sym]
+                mc_lines.append(
+                    f"| {sym} | {_fmt_num(entry.get('trades_per_year'), 2)} | "
+                    f"{_fmt_num(entry.get('max_trades_per_coin_year'), 1)} | "
+                    f"{_fmt_bool(bool(entry.get('passed')))} |"
+                )
+
+        exp = ml_crit.get("exposure") or {}
+        exp_pc = exp.get("per_coin") or {}
+        exp_port = exp.get("portfolio") or {}
+        if exp_pc or exp_port:
+            mc_lines.extend(
+                [
+                    "",
+                    "### Exposure vs Buy & Hold",
+                    "",
+                    "| Asset | Strategy Exposure | Buy & Hold Exposure |",
+                    "|---|---:|---:|",
+                ]
+            )
+            for sym in symbols:
+                if sym in exp_pc:
+                    mc_lines.append(
+                        f"| {sym} | {_fmt_pct(exp_pc[sym].get('strategy'))} | "
+                        f"{_fmt_pct(exp_pc[sym].get('buy_hold'))} |"
+                    )
+            if exp_port:
+                mc_lines.append(
+                    f"| **portfolio** | {_fmt_pct(exp_port.get('strategy'))} | "
+                    f"{_fmt_pct(exp_port.get('buy_hold'))} |"
+                )
+
+        ctrl_sum = ml_crit.get("controls_summary")
+        if isinstance(ctrl_sum, dict):
+            shuf = ctrl_sum.get("shuffle") or {}
+            rw = ctrl_sum.get("random_walk") or {}
+            mc_lines.append("")
+            if shuf:
+                mc_lines.append(
+                    f"- **Label-shuffle control:** real Sharpe=`{_fmt_num(shuf.get('real_sharpe'), 3)}`, "
+                    f"p95=`{_fmt_num(shuf.get('p95_sharpe'), 3)}`, "
+                    f"runs=`{shuf.get('n_runs')}` (zero-trade=`{shuf.get('n_zero_trade', 0)}`)"
+                )
+            if rw:
+                mc_lines.append(
+                    f"- **Random-walk control:** mean Sharpe=`{_fmt_num(rw.get('mean_sharpe'), 3)}`, "
+                    f"std=`{_fmt_num(rw.get('std_sharpe'), 3)}`, "
+                    f"runs=`{rw.get('n_runs')}`, "
+                    f"suspicious=`{'YES' if rw.get('suspicious') else 'NO'}`"
+                )
+            if ml_crit.get("controls_path"):
+                mc_lines.append(f"- **Controls file:** `{ml_crit['controls_path']}`")
+        sections.append("\n".join(mc_lines))
+
     # 9. Statistical evidence (Phase 3b)
     stats = validation_data.get("statistics")
     if isinstance(stats, dict):
@@ -2300,6 +2813,49 @@ def render_validation_sections(validation_data: dict[str, Any]) -> list[str]:
                 f"- **Sample length (`T`):** `{dsr['T']}` daily returns · "
                 f"**Skewness:** `{_fmt_num(dsr['skew'], 4)}` · "
                 f"**Pearson kurtosis (normal = 3):** `{_fmt_num(dsr['kurtosis'], 4)}`",
+            ]
+        )
+        dsr_proj = stats.get("deflated_sharpe_project")
+        if isinstance(dsr_proj, dict):
+            dsr_proj_thresh = dsr_proj.get("threshold", dsr_thresh)
+            proj_names = dsr_proj.get("project_ledgers") or []
+            proj_list_str = f" (ledgers: `{', '.join(proj_names)}`)" if proj_names else ""
+            lines.extend(
+                [
+                    "",
+                    f"#### Project-Wide Deflated Sharpe Ratio (DSR){proj_list_str}",
+                    "",
+                    f"- **Project DSR:** `{_fmt_num(dsr_proj.get('dsr'), 4)}` (threshold: `{_fmt_num(dsr_proj_thresh, 2)}`)",
+                    f"- **Daily SR (non-annualised):** `{_fmt_num(dsr_proj.get('sr'), 4)}` · "
+                    f"**Expected max daily SR (SR0):** `{_fmt_num(dsr_proj.get('sr0'), 4)}`",
+                    f"- **Project trials (`N`):** `{dsr_proj.get('n_trials')}` · "
+                    f"**Trial SR variance (`var_sr`):** `{_fmt_num(dsr_proj.get('var_sr'), 6)}` "
+                    f"(source: `{dsr_proj.get('var_sr_source') or 'N/A'}`)",
+                ]
+            )
+
+        bc = stats.get("baseline_comparison")
+        if isinstance(bc, dict):
+            b_params_str = json.dumps(bc.get("baseline_params") or {}, sort_keys=True)
+            sdiff_ci = bc.get("sharpe_diff_ci") or {}
+            lines.extend(
+                [
+                    "",
+                    "### Baseline Comparison (m2)",
+                    "",
+                    f"- **Baseline:** `{bc.get('baseline_strategy')}` `{b_params_str}` · **m2:** **{_fmt_bool(bool(bc.get('m2')))}**",
+                    f"- **1x costs bar-level portfolio Sharpe:** Strategy `{_fmt_num(bc.get('strategy_sharpe_1x'), 3)}` vs "
+                    f"Baseline `{_fmt_num(bc.get('baseline_sharpe_1x'), 3)}` ({_fmt_bool(bool(bc.get('pass_1x')))})",
+                    f"- **2x costs bar-level portfolio Sharpe:** Strategy `{_fmt_num(bc.get('strategy_sharpe_2x'), 3)}` vs "
+                    f"Baseline `{_fmt_num(bc.get('baseline_sharpe_2x'), 3)}` ({_fmt_bool(bool(bc.get('pass_2x')))})",
+                    f"- **Daily Sharpe diff (Strategy − Baseline) 95% stationary bootstrap CI (reported, not gating):** "
+                    f"point `{_fmt_num(sdiff_ci.get('point'), 3)}`, "
+                    f"95% CI `[ {_fmt_num(sdiff_ci.get('ci_low'), 3)}, {_fmt_num(sdiff_ci.get('ci_high'), 3)} ]`",
+                ]
+            )
+
+        lines.extend(
+            [
                 "",
                 "### Probability of Backtest Overfitting (PBO / CSCV — Diagnostic Only)",
                 "",

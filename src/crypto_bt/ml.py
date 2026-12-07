@@ -453,3 +453,257 @@ def positions_from_proba(
                     pos = 0
         out[t] = pos
     return pd.Series(out, index=p.index, dtype="int64", name="signal")
+
+
+def _single_classification_metrics(
+    y_true: np.ndarray,
+    proba: np.ndarray,
+) -> dict[str, Any]:
+    """Compute ROC-AUC, log-loss, and accuracy for finite binary targets and probabilities."""
+    n_obs = int(len(y_true))
+    if n_obs == 0:
+        return {
+            "n_obs": 0,
+            "pos_rate": None,
+            "mean_proba": None,
+            "roc_auc": None,
+            "log_loss": None,
+            "accuracy": None,
+        }
+
+    from sklearn.metrics import accuracy_score, log_loss, roc_auc_score
+
+    y_int = y_true.astype(np.int64)
+    p_clip = np.clip(proba.astype(np.float64), 1e-15, 1.0 - 1e-15)
+    acc = float(accuracy_score(y_int, (proba > 0.5).astype(np.int64)))
+    ll = float(log_loss(y_int, p_clip, labels=[0, 1]))
+    auc: float | None
+    if len(np.unique(y_int)) >= 2:
+        auc_val = float(roc_auc_score(y_int, proba))
+        auc = auc_val if math.isfinite(auc_val) else None
+    else:
+        auc = None
+
+    return {
+        "n_obs": n_obs,
+        "pos_rate": float(np.mean(y_int)),
+        "mean_proba": float(np.mean(proba)),
+        "roc_auc": auc,
+        "log_loss": ll if math.isfinite(ll) else None,
+        "accuracy": acc if math.isfinite(acc) else None,
+    }
+
+
+def classification_diagnostics(
+    symbol_probas: dict[str, pd.Series],
+    symbol_split_dfs: dict[str, pd.DataFrame],
+    H: int,
+) -> dict[str, Any]:
+    """Compute per-coin and pooled OOS classification diagnostics (SPEC 17.1, R6).
+
+    Labels are computed strictly on each coin's ``split_df`` so bars whose label bar
+    ``t + 1 + H`` falls past the split end are excluded (no peeking past split end).
+    """
+    h_int = int(H)
+    per_coin: dict[str, dict[str, Any]] = {}
+    pooled_y: list[np.ndarray] = []
+    pooled_p: list[np.ndarray] = []
+
+    for sym, split_df in symbol_split_dfs.items():
+        proba_full = symbol_probas[sym]
+        p_split = proba_full.reindex(split_df.index).to_numpy(dtype=np.float64)
+        y_split = labels(split_df, H=h_int).to_numpy(dtype=np.float64)
+        valid = np.isfinite(p_split) & np.isfinite(y_split)
+        y_v = y_split[valid]
+        p_v = p_split[valid]
+        per_coin[sym] = _single_classification_metrics(y_v, p_v)
+        if len(y_v) > 0:
+            pooled_y.append(y_v)
+            pooled_p.append(p_v)
+
+    if pooled_y:
+        all_y = np.concatenate(pooled_y)
+        all_p = np.concatenate(pooled_p)
+    else:
+        all_y = np.empty(0, dtype=np.float64)
+        all_p = np.empty(0, dtype=np.float64)
+
+    return {
+        "H": h_int,
+        "diagnostic_only": True,
+        "per_coin": per_coin,
+        "pooled": _single_classification_metrics(all_y, all_p),
+    }
+
+
+def shuffle_labels_in_blocks(
+    y: np.ndarray,
+    block_len: int,
+    rng: Any,
+) -> np.ndarray:
+    """Permute contiguous blocks of length ``block_len`` in ``y`` (preserving label multiset)."""
+    arr = np.asarray(y)
+    b = int(block_len)
+    if b <= 0:
+        raise ValueError(f"block_len must be positive, got {block_len!r}")
+    n = len(arr)
+    if n <= b:
+        return arr.copy()
+
+    if rng is None or isinstance(rng, (int, np.integer)):
+        rng = np.random.default_rng(rng)
+
+    blocks = [arr[i : i + b] for i in range(0, n, b)]
+    order = rng.permutation(len(blocks))
+    return np.concatenate([blocks[int(idx)] for idx in order])
+
+
+def generate_random_walk_ohlcv(
+    index: pd.DatetimeIndex,
+    sigma: float = 0.007,
+    rng: Any = None,
+    start_price: float = 100.0,
+) -> pd.DataFrame:
+    """Generate martingale geometric random walk OHLCV candles (SPEC 17.5, R9).
+
+    Log-returns have mean ``-0.5 * sigma^2`` and std ``sigma`` so ``E[S_{t+1}/S_t] = 1``.
+    """
+    sig = float(sigma)
+    if not math.isfinite(sig) or sig <= 0.0:
+        raise ValueError(f"sigma must be positive and finite, got {sigma!r}")
+    if rng is None or isinstance(rng, (int, np.integer)):
+        rng = np.random.default_rng(rng)
+
+    n = len(index)
+    if n == 0:
+        return pd.DataFrame(
+            {
+                "open": pd.Series(dtype="float64", index=index),
+                "high": pd.Series(dtype="float64", index=index),
+                "low": pd.Series(dtype="float64", index=index),
+                "close": pd.Series(dtype="float64", index=index),
+                "volume": pd.Series(dtype="float64", index=index),
+                "filled": pd.Series(dtype="bool", index=index),
+            },
+            index=index,
+        )
+
+    log_ret = rng.normal(-0.5 * sig * sig, sig, size=n)
+    close = float(start_price) * np.exp(np.cumsum(log_ret))
+    open_ = np.empty(n, dtype=np.float64)
+    open_[0] = float(start_price)
+    if n > 1:
+        open_[1:] = close[:-1]
+
+    up_wick = np.exp(np.abs(rng.normal(0.0, 0.3 * sig, size=n)))
+    dn_wick = np.exp(-np.abs(rng.normal(0.0, 0.3 * sig, size=n)))
+    high = np.maximum(open_, close) * up_wick
+    low = np.minimum(open_, close) * dn_wick
+    volume = rng.lognormal(mean=5.0, sigma=0.5, size=n)
+    filled = np.zeros(n, dtype=np.bool_)
+
+    return pd.DataFrame(
+        {
+            "open": open_,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+            "filled": filled,
+        },
+        index=index,
+    )
+
+
+def prepare_shuffle_coin_state(
+    warmup_df: pd.DataFrame,
+    split_df: pd.DataFrame,
+    model: str,
+    H: int,
+    min_history_months: int = 12,
+    cache_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Precompute features, labels, base cached probabilities, and split retrain slices for one coin."""
+    h_int = int(H)
+    min_hist = int(min_history_months)
+
+    base_proba = walk_forward_proba(
+        warmup_df,
+        model=model,
+        H=h_int,
+        min_history_months=min_hist,
+        cache_dir=cache_dir,
+    )
+    X_arr = features(warmup_df).to_numpy(dtype=np.float64)
+    y_arr = labels(warmup_df, h_int).to_numpy(dtype=np.float64)
+
+    idx_utc = warmup_df.index.tz_convert("UTC") if warmup_df.index.tz is not None else warmup_df.index
+    split_idx_utc = (
+        split_df.index.tz_convert("UTC") if split_df.index.tz is not None else split_df.index
+    )
+    split_start_utc = pd.Timestamp(split_idx_utc[0])
+    split_end_utc = pd.Timestamp(split_idx_utc[-1])
+
+    times = retrain_times(warmup_df.index, min_history_months=min_hist)
+    val_retrains: list[dict[str, Any]] = []
+    for t_retrain in times:
+        t_utc = t_retrain.tz_convert("UTC") if t_retrain.tzinfo is not None else t_retrain
+        next_t_utc = t_utc + pd.DateOffset(months=1)
+        if next_t_utc <= split_start_utc or t_utc > split_end_utc:
+            continue
+        pred_mask = (idx_utc >= t_utc) & (idx_utc < next_t_utc)
+        n_pred = int(np.sum(pred_mask))
+        if n_pred == 0:
+            continue
+        # Store masks, not copies: one X_train copy per month would need ~1 GB per coin.
+        train_m = training_mask(warmup_df.index, X_arr, y_arr, h_int, t_retrain)
+        valid_pred = np.all(np.isfinite(X_arr[pred_mask]), axis=1)
+        val_retrains.append(
+            {
+                "pred_mask": pred_mask,
+                "n_pred": n_pred,
+                "train_mask": train_m,
+                "valid_pred": valid_pred,
+            }
+        )
+
+    return {
+        "index": warmup_df.index,
+        "base_proba": base_proba.to_numpy(dtype=np.float64, copy=True),
+        "X": X_arr,
+        "y": y_arr,
+        "val_retrains": val_retrains,
+    }
+
+
+def shuffled_walk_forward_proba(
+    coin_state: dict[str, Any],
+    model: str,
+    H: int,
+    rng: Any,
+) -> pd.Series:
+    """Generate walk-forward probabilities with block-shuffled labels for split retrain months only.
+
+    Pre-split months reuse ``coin_state['base_proba']`` so hysteresis state entering the split
+    matches the real run (R10). Never reads or writes the disk cache.
+    """
+    h_int = int(H)
+    proba_arr = coin_state["base_proba"].copy()
+    for step in coin_state["val_retrains"]:
+        month_proba = np.full(step["n_pred"], np.nan, dtype=np.float64)
+        X_all = coin_state["X"]
+        y_train = coin_state["y"][step["train_mask"]].astype(np.int64)
+        if len(y_train) >= MIN_TRAIN_ROWS and len(np.unique(y_train)) >= 2:
+            y_shuf = shuffle_labels_in_blocks(y_train, h_int, rng)
+            clf = build_model(model)
+            clf.fit(X_all[step["train_mask"]], y_shuf)
+            X_pred_valid = X_all[step["pred_mask"]][step["valid_pred"]]
+            if len(X_pred_valid) > 0:
+                pos_idx = int(np.where(clf.classes_ == 1)[0][0])
+                preds = np.asarray(
+                    clf.predict_proba(X_pred_valid)[:, pos_idx],
+                    dtype=np.float64,
+                )
+                month_proba[step["valid_pred"]] = preds
+        proba_arr[step["pred_mask"]] = month_proba
+    return pd.Series(proba_arr, index=coin_state["index"], dtype="float64", name="proba")

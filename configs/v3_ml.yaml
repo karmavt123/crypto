@@ -34,6 +34,7 @@ validation:
   bootstrap_runs: 2000
   bootstrap_mean_block: 20
   pbo_blocks: 16
+  pbo_start: "2022-01-01"
   dsr_threshold: 0.95
   ledger_name: trials_1h_v3.jsonl
   project_ledgers: [trials_1h.jsonl]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -421,6 +422,7 @@ def test_ml_walkforward_param_validation_and_v3_grid_count() -> None:
     assert v3_cfg["split"]["train_wf_start"] == "2022-01-01"
     assert v3_cfg["validation"]["ledger_name"] == "trials_1h_v3.jsonl"
     assert v3_cfg["validation"]["selection_split"] == "train_wf"
+    assert v3_cfg["validation"]["pbo_start"] == "2022-01-01"
 
 
 def test_train_wf_split_boundaries_and_missing_error() -> None:
@@ -564,3 +566,570 @@ def test_ledger_name_and_selection_split(
         cli.main(["sweep", "--strategy", "ml_walkforward", "--split", "train_wf", "--config", str(cfg_no_wf_path)])
         == 2
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 tests (Q1-Q6, R6-R12)
+# ---------------------------------------------------------------------------
+
+
+def test_ml_param_neighbours_grid_adjacent_and_render_label() -> None:
+    params = {"model": "logit_l2", "H": 24, "p_in": 0.55, "p_out": 0.50}
+
+    # R11: grid=None -> no neighbours for ml_walkforward
+    assert validation.param_neighbours("ml_walkforward", params, 0.2, grid=None) == []
+
+    # v3 grid dict: same model, grid-adjacent in exactly one of H, p_in, p_out
+    v3_grid = {
+        "model": ["logit_l2", "hgb"],
+        "H": [24, 168],
+        "p_in": [0.55, 0.60],
+        "p_out": [0.50],
+    }
+    nbrs = validation.param_neighbours("ml_walkforward", params, 0.2, grid=v3_grid)
+    assert len(nbrs) == 2
+    assert {"model": "logit_l2", "H": 168, "p_in": 0.55, "p_out": 0.50} in nbrs
+    assert {"model": "logit_l2", "H": 24, "p_in": 0.60, "p_out": 0.50} in nbrs
+    assert all(n["model"] == "logit_l2" for n in nbrs)
+
+    # Multi-point axes: only immediate grid-adjacent values (skip non-adjacent and invalid p_out > p_in)
+    grid_3 = {
+        "model": ["logit_l2", "hgb"],
+        "H": [12, 24, 168],
+        "p_in": [0.52, 0.55, 0.60],
+        "p_out": [0.45, 0.50, 0.54],
+    }
+    nbrs_3 = validation.param_neighbours("ml_walkforward", params, 0.2, grid=grid_3)
+    expected_3 = [
+        {"model": "logit_l2", "H": 12, "p_in": 0.55, "p_out": 0.50},
+        {"model": "logit_l2", "H": 168, "p_in": 0.55, "p_out": 0.50},
+        {"model": "logit_l2", "H": 24, "p_in": 0.52, "p_out": 0.50},
+        {"model": "logit_l2", "H": 24, "p_in": 0.60, "p_out": 0.50},
+        {"model": "logit_l2", "H": 24, "p_in": 0.55, "p_out": 0.45},
+        {"model": "logit_l2", "H": 24, "p_in": 0.55, "p_out": 0.54},
+    ]
+    assert len(nbrs_3) == len(expected_3)
+    for exp in expected_3:
+        assert exp in nbrs_3
+
+    # Expanded list[dict] grid yields identical neighbours
+    expanded = expand_grid("ml_walkforward", grid_3)
+    nbrs_list = validation.param_neighbours("ml_walkforward", params, 0.2, grid=expanded)
+    assert len(nbrs_list) == len(expected_3)
+    for exp in expected_3:
+        assert exp in nbrs_list
+
+    # Edge case: p_in=0.52, p_out=0.50 -> p_out=0.54 violates p_out <= p_in and must be excluded
+    edge_params = {"model": "logit_l2", "H": 12, "p_in": 0.52, "p_out": 0.50}
+    nbrs_edge = validation.param_neighbours("ml_walkforward", edge_params, 0.2, grid=grid_3)
+    assert all(n["p_out"] <= n["p_in"] for n in nbrs_edge)
+    assert {"model": "logit_l2", "H": 168, "p_in": 0.52, "p_out": 0.50} not in nbrs_edge
+
+    # Non-ML strategies stay unchanged
+    don_nbrs = validation.param_neighbours("donchian", {"n_entry": 20, "n_exit": 10}, 0.2)
+    assert len(don_nbrs) > 0
+
+    # Render label says "grid neighbours" for ML and "±20%" for non-ML (R11)
+    dummy_val = {
+        "strategy": "ml_walkforward",
+        "symbols": ["AAAUSDT"],
+        "seed": 42,
+        "random_runs": 1,
+        "cost_sensitivity": {},
+        "break_even": {"per_coin": {"AAAUSDT": {"status": "unprofitable_at_zero_cost"}}, "portfolio": {"status": "unprofitable_at_zero_cost"}},
+        "param_sensitivity": {
+            "shift": 0.2,
+            "mode": "grid_neighbours",
+            "neighbours": [],
+            "collapsed_per_coin": {"AAAUSDT": False},
+            "collapsed_portfolio": False,
+        },
+        "random_baseline": {
+            "AAAUSDT": {
+                "n_runs": 1,
+                "n_valid_sharpe": 0,
+                "strategy_return": 0.0,
+                "strategy_sharpe": None,
+                "median_return": 0.0,
+                "median_sharpe": None,
+                "return_percentile": None,
+                "sharpe_percentile": None,
+            }
+        },
+        "yearly": {"per_coin": {"AAAUSDT": []}, "portfolio": []},
+        "circuit_breaker": {"per_coin": {"AAAUSDT": []}, "portfolio": []},
+        "criteria": {
+            "per_coin": {
+                "AAAUSDT": {
+                    "checks": {f"c{i}": False for i in (1, 2, 3, 5, 6, 7)},
+                    "num_trades": 0,
+                    "low_sample_warning": True,
+                    "status": "fail",
+                    "passed": False,
+                }
+            },
+            "portfolio": {
+                "checks": {"c1": False, "c2": False, "c3": False, "c4": False},
+                "num_trades": 0,
+                "passed": False,
+            },
+            "coins_passing": 0,
+            "total_coins": 1,
+            "min_coins_pass": 1,
+            "min_round_trips": 30,
+            "worth_further_study": False,
+            "verdict": "insufficient sample",
+            "verdict_note": "note",
+        },
+    }
+    md_ml = "\n".join(validation.render_validation_sections(dummy_val))
+    assert "grid neighbours" in md_ml
+    assert "±20%" not in md_ml
+
+    dummy_non_ml = dict(dummy_val, strategy="donchian", param_sensitivity={
+        "shift": 0.2,
+        "neighbours": [],
+        "collapsed_per_coin": {"AAAUSDT": False},
+        "collapsed_portfolio": False,
+    })
+    md_non_ml = "\n".join(validation.render_validation_sections(dummy_non_ml))
+    assert "±20%" in md_non_ml
+
+
+def test_baseline_comparison_and_project_dsr() -> None:
+    idx = pd.date_range("2023-01-01", periods=90, freq="D", tz="UTC")
+    rng = np.random.default_rng(7)
+    eq_strat_1x = pd.Series(1000.0 * np.cumprod(1.0 + rng.normal(0.003, 0.01, size=len(idx))), index=idx)
+    eq_base_1x = pd.Series(1000.0 * np.cumprod(1.0 + rng.normal(0.001, 0.01, size=len(idx))), index=idx)
+    eq_bh = pd.Series(1000.0 * np.cumprod(1.0 + rng.normal(0.001, 0.02, size=len(idx))), index=idx)
+
+    strat_1x = {"portfolio_equity": eq_strat_1x, "portfolio_metrics": {"sharpe": 1.2, "num_trades": 40}}
+    strat_2x = {"portfolio_equity": eq_strat_1x, "portfolio_metrics": {"sharpe": 0.9, "num_trades": 40}}
+    base_1x = {"portfolio_equity": eq_base_1x, "portfolio_metrics": {"sharpe": 1.0, "num_trades": 40}}
+    base_2x = {"portfolio_equity": eq_base_1x, "portfolio_metrics": {"sharpe": 0.8, "num_trades": 40}}
+    bh_res = {"portfolio_equity": eq_bh, "portfolio_metrics": {"sharpe": 0.5, "num_trades": 0}}
+
+    # Q2 + R12: m2 passes when both 1x and 2x Sharpes >= baseline
+    bc_pass = validation.baseline_comparison(
+        strat_res_1x=strat_1x,
+        strat_res_2x=strat_2x,
+        baseline_res_1x=base_1x,
+        baseline_res_2x=base_2x,
+        baseline_strategy="donchian",
+        baseline_params={"n_entry": 720, "n_exit": 336, "band": 0.0},
+        n_boot=50,
+        mean_block=5,
+        rng=np.random.default_rng(44),
+    )
+    assert bc_pass["m2"] is True
+    assert bc_pass["pass_1x"] is True
+    assert bc_pass["pass_2x"] is True
+    assert bc_pass["strategy_sharpe_1x"] == 1.2
+    assert bc_pass["baseline_sharpe_2x"] == 0.8
+    assert bc_pass["sharpe_diff_ci"]["ci_low"] is not None
+    assert bc_pass["sharpe_diff_ci"]["ci_high"] is not None
+
+    # Fails if either Sharpe is lower or None (R12)
+    bc_fail_2x = validation.baseline_comparison(
+        strat_res_1x=strat_1x,
+        strat_res_2x={"portfolio_equity": eq_strat_1x, "portfolio_metrics": {"sharpe": 0.7}},
+        baseline_res_1x=base_1x,
+        baseline_res_2x=base_2x,
+        baseline_strategy="donchian",
+        baseline_params={},
+        n_boot=20,
+        mean_block=5,
+        rng=np.random.default_rng(44),
+    )
+    assert bc_fail_2x["pass_1x"] is True
+    assert bc_fail_2x["pass_2x"] is False
+    assert bc_fail_2x["m2"] is False
+
+    bc_fail_none = validation.baseline_comparison(
+        strat_res_1x=strat_1x,
+        strat_res_2x={"portfolio_equity": eq_strat_1x, "portfolio_metrics": {"sharpe": None}},
+        baseline_res_1x=base_1x,
+        baseline_res_2x=base_2x,
+        baseline_strategy="donchian",
+        baseline_params={},
+        n_boot=20,
+        mean_block=5,
+        rng=np.random.default_rng(44),
+    )
+    assert bc_fail_none["m2"] is False
+
+    # Q3 + R5: Project DSR deduplicates buy_hold and pools selection-split variance across ledgers
+    curr_ledger = [
+        {"strategy": "ml_walkforward", "params": {"H": 24}, "split": "train_wf", "sharpe_daily": 0.10, "num_trades": 40},
+        {"strategy": "ml_walkforward", "params": {"H": 168}, "split": "train_wf", "sharpe_daily": 0.20, "num_trades": 40},
+        {"strategy": "buy_hold", "params": {}, "split": "validation", "sharpe_daily": 0.05, "num_trades": 0},
+    ]
+    v2_ledger = [
+        {"strategy": "donchian", "params": {"n_entry": 720}, "split": "train", "sharpe_daily": 0.40, "num_trades": 50},
+        {"strategy": "sma_cross", "params": {"fast": 24}, "split": "train", "sharpe_daily": -0.05, "num_trades": 10},
+        {"strategy": "buy_hold", "params": {}, "split": "validation", "sharpe_daily": 0.05, "num_trades": 0},
+    ]
+    stats_full = validation.statistics_section(
+        base_res=strat_1x,
+        bh_res=bh_res,
+        configs_tried=3,
+        ledger_entries=curr_ledger,
+        cfg={"seed": 42, "bootstrap_runs": 40, "bootstrap_mean_block": 5, "selection_split": "train_wf", "min_trades_inference": 20},
+        rng=np.random.default_rng(42),
+        base_res_2x=strat_2x,
+        baseline_res_1x=base_1x,
+        baseline_res_2x=base_2x,
+        baseline_strategy="donchian",
+        baseline_params={"n_entry": 720},
+        baseline_rng=np.random.default_rng(44),
+        project_ledger_lists=[v2_ledger],
+        project_ledger_names=["trials_1h.jsonl"],
+    )
+    assert "baseline_comparison" in stats_full
+    assert stats_full["baseline_comparison"]["m2"] is True
+    assert "deflated_sharpe_project" in stats_full
+    dsr_proj = stats_full["deflated_sharpe_project"]
+    # Unique configs: ml(24), ml(168), buy_hold (deduped!), donchian(720), sma_cross(24) => 5
+    assert dsr_proj["n_trials"] == 5
+    # Pooled selection-split entries meeting min_trades_inference=20: 0.10, 0.20, 0.40 (sma_cross has 10 < 20)
+    assert dsr_proj["var_sr_source"] == "pooled project ledgers"
+    assert dsr_proj["var_sr"] == pytest.approx(float(np.var([0.10, 0.20, 0.40], ddof=1)), rel=1e-12)
+    assert dsr_proj["ledger_count"] == 3
+
+    # Without baseline/project_ledgers, keys are absent (v1/v2 untouched)
+    stats_plain = validation.statistics_section(
+        base_res=strat_1x,
+        bh_res=bh_res,
+        configs_tried=3,
+        ledger_entries=curr_ledger,
+        cfg={"seed": 42, "bootstrap_runs": 40, "bootstrap_mean_block": 5, "selection_split": "train_wf", "min_trades_inference": 20},
+        rng=np.random.default_rng(42),
+    )
+    assert "baseline_comparison" not in stats_plain
+    assert "deflated_sharpe_project" not in stats_plain
+    assert stats_plain["bootstrap"] == stats_full["bootstrap"]
+    assert stats_plain["deflated_sharpe"] == stats_full["deflated_sharpe"]
+
+
+def test_ml_classification_diagnostics_no_peeking_past_split_end() -> None:
+    df_full = _make_hourly_ohlcv("2022-01-01 00:00", "2022-06-15 23:00", seed=91)
+    H = 24
+    warmup_df = df_full.loc[: "2022-05-31 23:00"]
+    split_df = df_full.loc["2022-04-01 00:00" : "2022-05-31 23:00"]
+
+    proba = ml.walk_forward_proba(warmup_df, "logit_l2", H=H, min_history_months=1, cache_dir=None)
+    diag = ml.classification_diagnostics(
+        symbol_probas={"AAAUSDT": proba},
+        symbol_split_dfs={"AAAUSDT": split_df},
+        H=H,
+    )
+    assert diag["diagnostic_only"] is True
+    pc = diag["per_coin"]["AAAUSDT"]
+    # Every bar in split_df has valid proba, so valid count is len(split_df) - (1 + H)
+    assert pc["n_obs"] == len(split_df) - (1 + H)
+    assert 0.0 <= pc["roc_auc"] <= 1.0
+    assert pc["log_loss"] > 0.0
+    assert 0.0 <= pc["accuracy"] <= 1.0
+    assert diag["pooled"]["n_obs"] == pc["n_obs"]
+    assert diag["pooled"]["roc_auc"] == pytest.approx(pc["roc_auc"])
+
+
+def test_ml_criteria_block_logic_and_m5() -> None:
+    base_crit_pass = {"worth_further_study": True, "verdict": "worth further study"}
+    sym_m = {
+        "AAAUSDT": {"trades_per_year": 25.0, "exposure": 0.45},
+        "BBBUSDT": {"trades_per_year": 55.0, "exposure": 0.35},
+    }
+    port_m = {"exposure": 0.40}
+    bh_sym_m = {"AAAUSDT": {"exposure": 1.0}, "BBBUSDT": {"exposure": 1.0}}
+    bh_port_m = {"exposure": 1.0}
+    stats_m2_pass = {"baseline_comparison": {"m2": True}}
+
+    # Controls not run -> m3 == "not run", cannot be "worth further study (ML)"
+    mc_no_ctrl = validation.ml_criteria(
+        criteria_result=base_crit_pass,
+        symbol_metrics=sym_m,
+        portfolio_metrics=port_m,
+        bh_symbol_metrics=bh_sym_m,
+        bh_portfolio_metrics=bh_port_m,
+        statistics=stats_m2_pass,
+        controls=None,
+        max_trades_per_coin_year=60.0,
+    )
+    assert mc_no_ctrl["checks"] == {"m1": True, "m2": True, "m3": "not run", "m5": True}
+    assert mc_no_ctrl["passed"] is False
+    assert mc_no_ctrl["verdict"] != "worth further study (ML)"
+    assert mc_no_ctrl["exposure"]["portfolio"] == {"strategy": 0.40, "buy_hold": 1.0}
+
+    # All pass -> "worth further study (ML)"
+    ctrl_pass = {
+        "timestamp_utc": "2026-12-07T00:00:00+00:00",
+        "shuffle": {"real_sharpe": 1.5, "p95_sharpe": 0.8, "n_runs": 10, "n_zero_trade": 0, "m3": True},
+        "random_walk": {"mean_sharpe": 0.01, "std_sharpe": 0.2, "n_runs": 10, "suspicious": False},
+    }
+    mc_pass = validation.ml_criteria(
+        criteria_result=base_crit_pass,
+        symbol_metrics=sym_m,
+        portfolio_metrics=port_m,
+        bh_symbol_metrics=bh_sym_m,
+        bh_portfolio_metrics=bh_port_m,
+        statistics=stats_m2_pass,
+        controls=ctrl_pass,
+        max_trades_per_coin_year=60.0,
+    )
+    assert mc_pass["checks"] == {"m1": True, "m2": True, "m3": True, "m5": True}
+    assert mc_pass["passed"] is True
+    assert mc_pass["verdict"] == "worth further study (ML)"
+
+    # One coin exceeds max_trades_per_coin_year -> m5 fails
+    sym_m_high = {
+        "AAAUSDT": {"trades_per_year": 25.0, "exposure": 0.45},
+        "BBBUSDT": {"trades_per_year": 65.0, "exposure": 0.35},
+    }
+    mc_m5_fail = validation.ml_criteria(
+        criteria_result=base_crit_pass,
+        symbol_metrics=sym_m_high,
+        portfolio_metrics=port_m,
+        bh_symbol_metrics=bh_sym_m,
+        bh_portfolio_metrics=bh_port_m,
+        statistics=stats_m2_pass,
+        controls=ctrl_pass,
+        max_trades_per_coin_year=60.0,
+    )
+    assert mc_m5_fail["checks"]["m5"] is False
+    assert mc_m5_fail["m5_per_coin"]["AAAUSDT"]["passed"] is True
+    assert mc_m5_fail["m5_per_coin"]["BBBUSDT"]["passed"] is False
+    assert mc_m5_fail["passed"] is False
+    assert mc_m5_fail["verdict"] == "does not pass (ML)"
+
+
+def test_shuffle_blocks_and_random_walk_generator() -> None:
+    y = np.array([1, 1, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0], dtype=np.int64)
+    s1 = ml.shuffle_labels_in_blocks(y, block_len=3, rng=np.random.default_rng(123))
+    s2 = ml.shuffle_labels_in_blocks(y, block_len=3, rng=np.random.default_rng(123))
+    assert np.array_equal(s1, s2)
+    assert len(s1) == len(y)
+    # Exact multiset preservation
+    assert sorted(s1.tolist()) == sorted(y.tolist())
+    assert int(np.sum(s1)) == int(np.sum(y))
+
+    # Martingale GBM OHLCV validity (R9)
+    idx = pd.date_range("2022-01-01 00:00", periods=200, freq="h", tz="UTC", name="open_time")
+    rw = ml.generate_random_walk_ohlcv(idx, sigma=0.007, rng=np.random.default_rng(99))
+    assert list(rw.columns) == ["open", "high", "low", "close", "volume", "filled"]
+    assert np.allclose(rw["open"].to_numpy()[1:], rw["close"].to_numpy()[:-1])
+    assert (rw["high"] >= np.maximum(rw["open"], rw["close"])).all()
+    assert (rw["low"] <= np.minimum(rw["open"], rw["close"])).all()
+    assert (rw["low"] > 0.0).all()
+    assert (rw["volume"] > 0.0).all()
+    assert (~rw["filled"]).all()
+
+
+def test_ml_controls_and_validate_end_to_end_tiny(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data_dir = tmp_path / "data"
+    runs_dir = tmp_path / "runs"
+    symbols = ["AAAUSDT", "BBBUSDT"]
+    for i, sym in enumerate(symbols):
+        df = _make_hourly_ohlcv("2022-01-01 00:00", "2022-07-31 23:00", seed=120 + i)
+        p = data.processed_path(sym, interval="1h", data_dir=data_dir)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(p)
+
+    orig_load = data.load
+    orig_pp = data.processed_path
+    monkeypatch.setattr(
+        data,
+        "load",
+        lambda s, interval="1d", data_dir=data_dir: orig_load(s, interval=interval, data_dir=data_dir),
+    )
+    monkeypatch.setattr(
+        data,
+        "processed_path",
+        lambda s, interval="1d", data_dir=data_dir: orig_pp(s, interval=interval, data_dir=data_dir),
+    )
+    monkeypatch.setattr(cli, "RUNS_DIR", runs_dir)
+
+    # Pre-seed an external v2 project ledger in tmp runs_dir
+    ext_ledger = runs_dir / "trials_1h.jsonl"
+    trials.record("donchian", {"n_entry": 48, "n_exit": 24, "band": 0.0}, "train", 0.25, num_trades=30, interval="1h", path=ext_ledger)
+    trials.record("buy_hold", {}, "validation", 0.10, num_trades=0, interval="1h", path=ext_ledger)
+
+    cfg = {
+        "market": {"symbols": symbols, "interval": "1h"},
+        "costs": {"fee_per_side": 0.001, "slippage_per_side": 0.0005},
+        "capital": {"initial_usdt": 1000},
+        "split": {
+            "train_wf_start": "2022-04-01",
+            "train_end": "2022-04-30",
+            "validation_end": "2022-06-30",
+            "holdout_end": "2022-07-31",
+            "final_split": "holdout",
+        },
+        "strategies": {
+            "ml_walkforward": {
+                "model": ["logit_l2"],
+                "H": [24],
+                "p_in": [0.55, 0.60],
+                "p_out": [0.50],
+                "min_history_months": [1],
+            }
+        },
+        "baseline": {
+            "strategy": "donchian",
+            "params": {"n_entry": 48, "n_exit": 24, "band": 0.0},
+        },
+        "validation": {
+            "seed": 42,
+            "random_runs": 5,
+            "cost_multipliers": [0, 1, 2],
+            "param_shift": 0.2,
+            "circuit_breaker_thresholds": [0.20],
+            "min_round_trips": 5,
+            "min_coins_pass": 1,
+            "min_trades_inference": 0,
+            "min_trades_select": 0,
+            "bootstrap_runs": 20,
+            "bootstrap_mean_block": 5,
+            "pbo_blocks": 4,
+            "pbo_start": "2022-04-01",
+            "dsr_threshold": 0.95,
+            "ledger_name": "trials_1h_v3.jsonl",
+            "project_ledgers": ["trials_1h.jsonl"],
+            "selection_split": "train_wf",
+            "shuffle_runs": {"logit_l2": 3, "hgb": 2},
+            "random_walk_runs": 3,
+            "max_trades_per_coin_year": 60,
+        },
+    }
+    cfg_path = tmp_path / "v3_e2e.yaml"
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f)
+
+    params_json = json.dumps(
+        {"model": "logit_l2", "H": 24, "p_in": 0.55, "p_out": 0.50, "min_history_months": 1}
+    )
+
+    # 1. Validate BEFORE ml-controls -> m3 is "not run"
+    rc_val1 = cli.main(
+        [
+            "validate",
+            "--strategy",
+            "ml_walkforward",
+            "--params",
+            params_json,
+            "--split",
+            "validation",
+            "--config",
+            str(cfg_path),
+        ]
+    )
+    assert rc_val1 == 0
+    val_dirs_1 = sorted(runs_dir.glob("*_ml_walkforward_validation_1h*"))
+    assert len(val_dirs_1) == 1
+    with open(val_dirs_1[0] / "validation.json", "r", encoding="utf-8") as f:
+        v1 = json.load(f)
+    assert v1["ml_criteria"]["checks"]["m3"] == "not run"
+    assert v1["param_sensitivity"]["mode"] == "grid_neighbours"
+    assert len(v1["param_sensitivity"]["neighbours"]) == 1
+    assert "baseline_comparison" in v1["statistics"]
+    assert "deflated_sharpe_project" in v1["statistics"]
+    assert "ml_diagnostics" in v1
+    assert v1["ml_diagnostics"]["pooled"]["n_obs"] > 0
+    # Baseline runs must NOT be recorded in the ledger (R5)
+    v3_ledger_entries = trials.load(runs_dir / "trials_1h_v3.jsonl")
+    assert all(e["strategy"] != "donchian" for e in v3_ledger_entries)
+
+    # 2. Run ml-controls twice and verify reproducibility + controls.json discovery
+    rc_ctrl1 = cli.main(
+        [
+            "ml-controls",
+            "--params",
+            params_json,
+            "--split",
+            "validation",
+            "--config",
+            str(cfg_path),
+        ]
+    )
+    assert rc_ctrl1 == 0
+    rc_ctrl2 = cli.main(
+        [
+            "ml-controls",
+            "--params",
+            params_json,
+            "--split",
+            "validation",
+            "--config",
+            str(cfg_path),
+        ]
+    )
+    assert rc_ctrl2 == 0
+    ctrl_files = sorted(runs_dir.glob("*_ml_controls_1h*/controls.json"))
+    assert len(ctrl_files) == 2
+    with open(ctrl_files[0], "r", encoding="utf-8") as f:
+        c1 = json.load(f)
+    with open(ctrl_files[1], "r", encoding="utf-8") as f:
+        c2 = json.load(f)
+    assert c1["shuffle"]["sharpes"] == c2["shuffle"]["sharpes"]
+    assert c1["random_walk"]["sharpes"] == c2["random_walk"]["sharpes"]
+    assert c1["shuffle"]["n_runs"] == 3
+    assert c1["random_walk"]["n_runs"] == 3
+    assert isinstance(c1["shuffle"]["m3"], bool)
+    assert isinstance(c1["random_walk"]["suspicious"], bool)
+
+    # 3. Validate AFTER ml-controls -> picks up newest controls.json and sets bool m3
+    rc_val2 = cli.main(
+        [
+            "validate",
+            "--strategy",
+            "ml_walkforward",
+            "--params",
+            params_json,
+            "--split",
+            "validation",
+            "--config",
+            str(cfg_path),
+        ]
+    )
+    assert rc_val2 == 0
+    val_dirs_2 = sorted(runs_dir.glob("*_ml_walkforward_validation_1h*"))
+    assert len(val_dirs_2) == 2
+    with open(val_dirs_2[-1] / "validation.json", "r", encoding="utf-8") as f:
+        v2 = json.load(f)
+    assert isinstance(v2["ml_criteria"]["checks"]["m3"], bool)
+    assert v2["ml_criteria"]["controls_path"] is not None
+    report_text = (val_dirs_2[-1] / "report.md").read_text(encoding="utf-8")
+    assert "ML Criteria (SPEC 17.6)" in report_text
+    assert "ML Classification Diagnostics" in report_text
+    assert "Baseline Comparison (m2)" in report_text
+    assert "Project-Wide Deflated Sharpe Ratio" in report_text
+    assert "Exposure vs Buy & Hold" in report_text
+    assert "grid neighbours" in report_text
+
+    # 4. Holdout split: R7 -> NO ml_criteria block on holdout, only 8.1.2 holdout gate
+    rc_ho = cli.main(
+        [
+            "validate",
+            "--strategy",
+            "ml_walkforward",
+            "--params",
+            params_json,
+            "--split",
+            "holdout",
+            "--config",
+            str(cfg_path),
+            "--i-know-test-runs-once",
+            "--allow-dirty",
+        ]
+    )
+    assert rc_ho == 0
+    ho_dirs = sorted(runs_dir.glob("*_ml_walkforward_holdout_1h*"))
+    assert len(ho_dirs) == 1
+    with open(ho_dirs[0] / "validation.json", "r", encoding="utf-8") as f:
+        v_ho = json.load(f)
+    assert "ml_criteria" not in v_ho
+    assert "holdout_gate" in v_ho["criteria"]
+    assert "ml_diagnostics" in v_ho
