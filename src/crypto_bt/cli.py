@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -78,6 +79,15 @@ def split(df: pd.DataFrame, cfg: dict, name: str) -> tuple[pd.DataFrame, pd.Data
         )
 
     return warmup_df, split_df
+
+
+def split_sha256(split_df: pd.DataFrame) -> str:
+    """SHA-256 of the split's timestamps and OHLCV values (stable when the data file grows later)."""
+    h = hashlib.sha256()
+    h.update(split_df.index.asi8.tobytes())
+    cols = ["open", "high", "low", "close", "volume"]
+    h.update(split_df[cols].to_numpy(dtype=np.float64).tobytes())
+    return h.hexdigest()
 
 
 def get_final_split(cfg: dict) -> str:
@@ -206,6 +216,7 @@ def record_holdout_lock(
                 "split_last_date": info.get("split_last_date"),
                 "split_rows": info.get("split_rows"),
                 "sha256": info.get("sha256"),
+                "split_sha256": info.get("split_sha256"),
             }
 
     holdout_end_raw = (config.get("split") or {}).get("holdout_end")
@@ -352,6 +363,7 @@ def backtest(
             "split_rows": len(split_df),
             "filled_bars": filled_bars,
             "fills_on_filled_bars": fills_on_filled,
+            "split_sha256": split_sha256(split_df),
         }
 
     port_equity = portfolio.combine(symbol_equities, initial=initial)

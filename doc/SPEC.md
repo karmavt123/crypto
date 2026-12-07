@@ -409,7 +409,7 @@ Mục tiêu là tiến dần đến điều kiện gần giao dịch thực tế
 
 ---
 
-## 17. Thiết kế v3: mô hình ML với walk-forward (đề xuất 2026-12-07, **chờ Khoa duyệt, chưa có code**)
+## 17. Thiết kế v3: mô hình ML với walk-forward (đề xuất 2026-12-07, **đã duyệt 2026-12-07**)
 
 ### 17.1 Mục tiêu và thế nào là thành công
 
@@ -424,7 +424,7 @@ Kiểm tra xem một mô hình học máy đơn giản, chạy theo kiểu walk-
 Trước khi chạy walk-forward trên Validation, chốt và commit các thứ sau (file config riêng `configs/v3_ml.yaml`), rồi **không đổi** sau khi đã thấy kết quả Validation:
 
 1. Tập đặc trưng (17.3), cách tạo nhãn, lịch huấn luyện lại, ngưỡng vào ra.
-2. Lưới cấu hình ở 17.3, tổng cộng **N = 8**. N này được đưa vào DSR; ngoài ra báo thêm DSR với N gộp toàn dự án (v2.1 đã thử 126 cấu hình, cộng 8 của v3).
+2. Lưới cấu hình ở 17.3, tổng cộng **N = 8**. N này được đưa vào DSR; ngoài ra báo thêm DSR với N gộp toàn dự án (sổ ghi v2.1 có 136 cấu hình: 135 cấu hình lưới cộng buy and hold, trong đó 126 đủ lệnh cho SPA; cộng 8 của v3).
 3. Cách chọn cấu hình đưa vào Holdout (17.4).
 
 **Luật dừng:** nếu không cấu hình nào qua tiêu chí 17.6 thì v3 kết thúc bằng một báo cáo "chưa có bằng chứng". **Không** được mở rộng lưới, thêm đặc trưng hay đổi nhãn dựa trên kết quả Validation hoặc Holdout (đó là cách đốt dữ liệu). Ý tưởng mới chỉ được thử bằng cách ghi nhận trước rồi đánh giá trên dữ liệu Forward.
@@ -444,7 +444,7 @@ Nhãn dùng giá mở của $t+1$ và $t+1+H$ để khớp với cách `engine` 
 - Độ biến động thực hiện (độ lệch chuẩn log-return 1 giờ) trên 24 và 168 nến, và tỷ số giữa hai giá trị.
 - Vị trí trong kênh Donchian: $(\text{close}-\text{low}_N)/(\text{high}_N-\text{low}_N)$ với $N \in \{168, 720\}$.
 - Khoảng cách tới SMA: $\text{close}/\text{SMA}_N - 1$ với $N \in \{168, 1200\}$.
-- Khối lượng chuẩn hóa: z-score của khối lượng 24 giờ so với 720 giờ trước đó.
+- Khối lượng chuẩn hóa: z-score của khối lượng 24 giờ so với 720 giờ trước đó. *(v3, chốt 2026-12-07)* Nến bị lấp (`filled`, khối lượng 0) được coi là thiếu dữ liệu khi tính đặc trưng khối lượng, không phải khối lượng bằng 0.
 - **Không** dùng giờ trong ngày hay thứ trong tuần (dễ học nhầm quy luật giả). Chuẩn hóa đặc trưng (scaler) chỉ fit trên đoạn huấn luyện của từng lần huấn luyện lại.
 
 **Mô hình và lưới (N = 8):**
@@ -455,7 +455,7 @@ Nhãn dùng giá mở của $t+1$ và $t+1+H$ để khớp với cách `engine` 
 | Chân trời nhãn $H$ | 24 và 168 nến (1 ngày và 1 tuần) |
 | Ngưỡng vào/ra $(p_{in}, p_{out})$ | $(0.55, 0.50)$ và $(0.60, 0.50)$ |
 
-Vị thế: vào lệnh khi xác suất dự đoán $\hat p_t > p_{in}$, giữ cho đến khi $\hat p_t < p_{out}$ (hysteresis để giảm số lệnh và phí, cùng ý với `band`). Siêu tham số bên trong mô hình (độ mạnh điều chuẩn, độ sâu) **cố định theo bảng, không tinh chỉnh**.
+Vị thế: vào lệnh khi xác suất dự đoán $\hat p_t > p_{in}$, giữ cho đến khi $\hat p_t < p_{out}$ (hysteresis để giảm số lệnh và phí, cùng ý với `band`). Siêu tham số bên trong mô hình (độ mạnh điều chuẩn, độ sâu) **cố định theo bảng, không tinh chỉnh**. *(Chốt 2026-12-07)* `hgb` đặt `early_stopping=False`: mặc định của scikit-learn tự bật dừng sớm khi dữ liệu trên 10 nghìn hàng và lấy ngẫu nhiên một phần làm tập kiểm tra, khiến kết quả phụ thuộc hạt giống. Khi tắt, cả hai mô hình đều tất định.
 
 ### 17.4 Walk-forward và vai trò từng tập dữ liệu
 
@@ -474,7 +474,7 @@ Vị thế: vào lệnh khi xác suất dự đoán $\hat p_t > p_{in}$, giữ c
 
 1. `donchian(720, 336, band 0)` với tham số đóng băng (là cấu hình được chọn trên Train ở v2.1), chạy trên cùng giai đoạn và cùng phí.
 2. Buy and hold cùng độ biến động (đã có trong SPA/Holm ở v2.1).
-3. **Đối chứng xáo nhãn:** chạy lại toàn bộ quy trình với nhãn bị xáo theo khối (độ dài khối $\ge H$) trong từng đoạn huấn luyện, khoảng 100 lần, **chỉ cho cấu hình được chọn** (vì chi phí tính toán). Sharpe thật phải nằm trên phân vị 95 của phân phối này.
+3. **Đối chứng xáo nhãn:** chạy lại quy trình với nhãn bị xáo theo khối (độ dài khối $\ge H$) trong từng đoạn huấn luyện, **chỉ cho cấu hình được chọn** và chỉ cho các lần huấn luyện lại phục vụ các tháng thuộc Validation (vì chi phí tính toán). Số lần: 100 nếu cấu hình được chọn là `logit_l2`, 50 nếu là `hgb` (chốt 2026-12-07). Sharpe thật phải nằm trên phân vị 95 của phân phối này.
 4. **Đối chứng bước ngẫu nhiên:** chạy quy trình trên các chuỗi giá ngẫu nhiên tổng hợp (không có quy luật). Kết quả kỳ vọng là Sharpe trung bình quanh 0. Nếu cao hơn rõ rệt thì quy trình đang rò rỉ hoặc có lỗi.
 
 ### 17.6 Tiêu chí
@@ -484,8 +484,10 @@ Một cấu hình chỉ được gọi là "đáng nghiên cứu tiếp" khi qua
 - **m1.** Qua các điều kiện mục 10 trên danh mục, giai đoạn Validation, sau phí và trượt giá (gồm kiểm tra độ bền chi phí 2× và độ nhạy thời điểm). Với "hàng xóm ±20%", dùng các cấu hình lân cận về ngưỡng vào/ra và $H$ thay cho tham số liên tục.
 - **m2.** Không kém `donchian` đóng băng: Sharpe ròng không thấp hơn, và vẫn không thấp hơn ở mức phí 2×. Khoảng tin cậy bootstrap của hiệu hai Sharpe được **báo cáo** (không đòi chặn dưới dương, vì với mẫu này gần như không đạt).
 - **m3.** Qua đối chứng xáo nhãn (17.5, mục 3).
-- **m4.** Ổn định khi huấn luyện lại: với `hgb`, chạy 5 hạt giống ngẫu nhiên; Sharpe không dao động quá 0.15 (độ lệch chuẩn). `logit_l2` là tất định nên không cần.
+- **m4.** *(Bỏ, chốt 2026-12-07.)* Với `early_stopping=False` cả hai mô hình đều tất định, nên đo dao động theo hạt giống không có ý nghĩa. Thay bằng kiểm tra tái lập ở 17.7 (cùng config cho kết quả giống hệt).
 - **m5.** Số lệnh mỗi đồng mỗi năm không quá 60 (đề xuất, báo cáo kèm số thực tế), để phí không quyết định kết quả.
+
+Báo cáo thêm **tỷ lệ thời gian giữ vị thế** (exposure) của từng đồng và danh mục, cạnh buy and hold: trong giai đoạn tăng giá, mô hình có thể gần như luôn giữ vị thế và khi đó chỉ là buy and hold đội lốt ML.
 
 Sau đó mới đến Holdout mềm với cổng 8.1.2. Mọi chỉ số thống kê khác (bootstrap, DSR theo N của 17.2, PBO, SPA/Holm) vẫn báo cáo như ở v2.1. Tầng "bằng chứng thống kê" vẫn cần chặn dưới bootstrap > 0 và DSR $\ge$ 0.95.
 
@@ -504,7 +506,7 @@ Sau đó mới đến Holdout mềm với cổng 8.1.2. Mọi chỉ số thống
 |---|---|---|
 | M1 | Đặc trưng và nhãn kèm test (căn nhãn, không look-ahead) | AI viết code, Claude xem lại |
 | M2 | Bộ walk-forward: lịch huấn luyện lại, cách ly, ghi dự đoán ngoài mẫu, test cắt cụt | AI viết code, Claude xem lại |
-| M3 | Chiến lược `ml_walkforward` đúng giao diện mục 6.1, bộ nhớ đệm dự đoán (vì `validate` gọi lại nhiều lần với độ trễ và tham số lân cận) | AI viết code, Claude xem lại |
+| M3 | Chiến lược `ml_walkforward` đúng giao diện mục 6.1, bộ nhớ đệm dự đoán **trên đĩa** theo (cấu hình, đồng, khoảng thời gian, hash config và dữ liệu), vì `validate` gọi lại tín hiệu rất nhiều lần (chi phí ×0 đến ×3, tìm điểm hòa vốn khoảng 30 lần, độ trễ, tham số lân cận, PBO và SPA trên cả lưới) | AI viết code, Claude xem lại |
 | M4 | Đối chứng (xáo nhãn, bước ngẫu nhiên), m1 đến m5, tích hợp vào `validate` và đếm N | AI viết code, Claude xem lại |
 | M5 | Chạy: chọn cấu hình bằng walk-forward trong Train, chạy Validation chẩn đoán, viết `v3_report.md` | Khoa chạy, Claude đọc và viết báo cáo |
 
@@ -519,4 +521,6 @@ Thư viện: thêm `scikit-learn` như phụ thuộc tùy chọn (`pip install -
 | 3 | Lưới N = 8 như 17.3 | Giữ nguyên, không thêm |
 | 4 | Thêm `scikit-learn` làm phụ thuộc tùy chọn | Có |
 | 5 | Có chạy Holdout cho ML không | Chỉ khi cấu hình đã chọn qua m1 đến m5 trên Validation |
-| 6 | Ngưỡng m4 (0.15) và m5 (60 lệnh mỗi đồng mỗi năm) | Giữ làm điểm khởi đầu, sửa được **trước** khi chạy Validation |
+| 6 | Ngưỡng m5 (60 lệnh mỗi đồng mỗi năm) | Giữ làm điểm khởi đầu, sửa được **trước** khi chạy Validation (m4 đã bỏ) |
+
+**Đã duyệt (2026-12-07):** Khoa đồng ý các mặc định 1 đến 6, cùng các chỉnh sửa ghi "chốt 2026-12-07" ở trên (`early_stopping=False` và bỏ m4, số lần xáo nhãn, cache dự đoán trên đĩa, nến bị lấp, báo cáo exposure, số N).

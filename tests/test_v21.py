@@ -323,12 +323,14 @@ def test_record_holdout_lock_stores_data_fields(tmp_path: Path) -> None:
             "split_last_date": "2024-01-14T23:00:00+00:00",
             "split_rows": 168,
             "sha256": "aaa_sha",
+            "split_sha256": None,
         },
         "BBBUSDT": {
             "split_first_date": "2024-01-08T00:00:00+00:00",
             "split_last_date": "2024-01-14T23:00:00+00:00",
             "split_rows": 168,
             "sha256": "bbb_sha",
+            "split_sha256": None,
         },
     }
 
@@ -596,3 +598,16 @@ def test_fills_on_filled_bars_counts_and_renders(tmp_path: Path) -> None:
         params={},
     )
     assert "- **Fills on gap-filled bars (total across symbols):** `1`" in rendered
+
+
+def test_split_sha256_ignores_rows_outside_split() -> None:
+    idx = pd.date_range("2024-01-01", periods=48, freq="1h", tz="UTC")
+    df = pd.DataFrame(
+        {"open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 10.0}, index=idx
+    )
+    part = df.iloc[:24]
+    grown = pd.concat([df, df.iloc[-1:].set_axis([idx[-1] + pd.Timedelta(hours=1)])])
+    assert cli.split_sha256(part) == cli.split_sha256(grown.iloc[:24])
+    changed = part.copy()
+    changed.iloc[5, 3] = 1.6
+    assert cli.split_sha256(changed) != cli.split_sha256(part)
