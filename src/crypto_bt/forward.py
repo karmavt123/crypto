@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from datetime import datetime
+import hashlib
 import inspect
 import json
 import math
@@ -204,8 +205,12 @@ def _assert_prefix_unchanged(existing: pd.DataFrame, updated: pd.DataFrame, symb
 
 
 def registry_sha256(path: str | Path) -> str:
-    """Return the SHA-256 hex digest of the raw registry file bytes."""
-    return data.file_sha256(path)
+    """SHA-256 of the registry bytes with line endings normalised to LF.
+
+    Git on Windows may convert LF <-> CRLF on checkout; that must not look like a registry edit.
+    """
+    raw = Path(path).read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def load_registry(path: str | Path) -> dict[str, Any]:

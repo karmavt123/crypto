@@ -559,7 +559,7 @@ Quy tắc đọc trước: kết quả **không** được dùng để chọn m�
 - **Khởi tạo** (`forward-init`): sao chép lịch sử nến giờ hiện có (đến 2026-12-04 hoặc hơn) vào `data/forward/`, ghi `registry_sha256`, commit hash của code, và thời điểm bắt đầu $T_0$ (UTC, làm tròn lên giờ kế tiếp). Chỉ các nến có `open_time` $\ge T_0$ thuộc Forward. Phần lịch sử trước đó chỉ làm khởi động cho chỉ báo và huấn luyện ML.
 - **Cập nhật** (`forward-update`): lấy các nến đã đóng mới nhất của 5 đồng bằng cùng nguồn Binance (`fetch_klines` rồi `normalize_klines` rồi `fill_gaps` rồi `validate`), nối vào `data/forward/`, **không bao giờ dùng nến chưa đóng**. Lệnh phải **lặp lại được** (chạy hai lần liên tiếp không đổi gì) và **bù được khoảng trống** (laptop ngủ, mất mạng: lần chạy sau lấy hết các nến thiếu).
 - **Nguồn sự thật là chuỗi nến.** Vì tín hiệu tại nến $t$ chỉ phụ thuộc dữ liệu đến $t$ (đã kiểm bằng test cắt cụt), tín hiệu và đường tiền giả định luôn tính lại được từ chuỗi nến, kể cả khi lỡ một số lần chạy. `signals.jsonl` chỉ là nhật ký kiểm toán (dấu thời gian chạy, nến mới, vị thế mục tiêu từng chiến lược, commit hash).
-- **Từ chối chạy** nếu `registry_sha256` hiện tại khác giá trị đã ghi lúc khởi tạo, hoặc nếu thấy khoảng trống dài hơn ngưỡng đã định (khi đó ghi cảnh báo và vẫn bù nến thiếu nếu nguồn còn có).
+- **Từ chối chạy** nếu `registry_sha256` hiện tại khác giá trị đã ghi lúc khởi tạo (hash tính sau khi chuẩn hóa xuống dòng về LF, để Git trên Windows đổi LF/CRLF không bị coi là sửa registry), hoặc nếu thấy khoảng trống dài hơn ngưỡng đã định (khi đó ghi cảnh báo và vẫn bù nến thiếu nếu nguồn còn có).
 
 ### 18.4 Mô phỏng và báo cáo
 

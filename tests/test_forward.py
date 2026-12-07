@@ -390,6 +390,36 @@ def test_registry_locked_after_init(tmp_path: Path) -> None:
         forward.report(reg_path, fwd_dir, now=now1)
 
 
+def test_registry_sha256_ignores_line_endings(tmp_path: Path) -> None:
+    text = yaml.safe_dump(_make_registry_dict(), sort_keys=False)
+    lf = tmp_path / "lf.yaml"
+    crlf = tmp_path / "crlf.yaml"
+    cr = tmp_path / "cr.yaml"
+    lf.write_bytes(text.encode())
+    crlf.write_bytes(text.replace("\n", "\r\n").encode())
+    cr.write_bytes(text.replace("\n", "\r").encode())
+    assert forward.registry_sha256(lf) == forward.registry_sha256(crlf) == forward.registry_sha256(cr)
+
+    changed = tmp_path / "changed.yaml"
+    changed.write_bytes(text.replace("n_entry: 24", "n_entry: 25").encode())
+    assert "n_entry: 24" in text
+    assert forward.registry_sha256(changed) != forward.registry_sha256(lf)
+
+
+def test_update_accepts_registry_converted_to_crlf(tmp_path: Path) -> None:
+    reg_path, fwd_dir, source_dir, exchange_dfs, t0 = _setup_env(tmp_path)
+    forward.init(reg_path, fwd_dir, source_data_dir=source_dir, now=t0, git_info=_good_git_info)
+    reg_path.write_bytes(reg_path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+
+    now1 = (t0 + timedelta(hours=2, minutes=10)).to_pydatetime()
+    results = forward.update(reg_path, fwd_dir, fetcher=_make_exchange_fetcher(exchange_dfs, [now1]), now=now1)
+    assert all(r["status"] == "ok" for r in results)
+
+    reg_path.write_bytes(reg_path.read_bytes().replace(b"n_entry: 24", b"n_entry: 25"))
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        forward.update(reg_path, fwd_dir, fetcher=_make_exchange_fetcher(exchange_dfs, [now1]), now=now1)
+
+
 # 7. data/processed untouched: sha256 of every source processed file unchanged before/after.
 def test_source_processed_dir_untouched(tmp_path: Path) -> None:
     reg_path, fwd_dir, source_dir, exchange_dfs, t0 = _setup_env(tmp_path)
