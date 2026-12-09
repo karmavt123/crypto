@@ -402,10 +402,11 @@ Mục tiêu là tiến dần đến điều kiện gần giao dịch thực tế
   - **Cách ghi tin (chốt 2026-12-05):** chạy trên laptop của Khoa, không chạy trên đám mây. Tập lệnh `src/crypto_bt/newslog.py` (`python -m crypto_bt.newslog`) lấy tiêu đề và link từ RSS công khai, ghi vào `data/news/YYYY-MM-DD.jsonl` (thư mục `data/` đã được git bỏ qua), chạy mỗi giờ bằng Task Scheduler vì feed chỉ giữ 20 đến 50 tin gần nhất. Không lưu nội dung bài. Mốc thời gian đáng tin để dùng sau này là `fetched_at_utc` (lần đầu mình thấy tin), không phải giờ đăng trong feed. Mỗi lần chạy ghi trạng thái từng feed vào `fetch_log.jsonl`. Máy tắt hoặc ngủ thì giờ đó bị lỡ. Cả 7 feed (kể cả Fed và BBC) đã được xác nhận chạy được trên laptop (2026-12-06); vẫn nên kiểm tra `fetch_log.jsonl` định kỳ và sửa danh sách `FEEDS` nếu có nguồn báo lỗi.
   - Bot chỉ nhận số (điểm tâm lý, cờ sự kiện). Không cho LLM đọc tin trực tiếp rồi ra lệnh trong vòng giao dịch: tin tức là đầu vào không đáng tin, có thể chứa chỉ dẫn độc hại (prompt injection) hoặc tin giả.
 - **v3:** mô hình ML dự đoán lên/xuống với walk-forward, trên nến 1 giờ, lấy `donchian` (và buy and hold cùng độ biến động) làm baseline phải thắng. Chỉ số phân loại như ROC-AUC khoảng 0.6 không đủ để có lãi sau chi phí, nên phải đánh giá bằng lợi nhuận ròng. Báo cáo mọi mô hình và ngưỡng đã thử, và tính tất cả vào N của DSR. Thiết kế chi tiết ở mục 17 (đề xuất, chờ duyệt).
-- **v4: nến 15 phút.** Mọi yêu cầu của v2, cộng thêm khối lượng dữ liệu lớn hơn nhiều. Chiến lược phải thiết kế riêng cho khung ngắn (không dùng lại luật cửa sổ dài như donchian 720), vì phí khoảng 0.3% mỗi vòng mua bán dễ ăn hết biên lợi nhuận. Nếu Python quá chậm thì lúc này mới cân nhắc viết lại `engine` bằng C++.
+- **v4: nến 15 phút.** Mọi yêu cầu của v2, cộng thêm khối lượng dữ liệu lớn hơn nhiều. Chiến lược phải thiết kế riêng cho khung ngắn (không dùng lại luật cửa sổ dài như donchian 720), vì phí khoảng 0.3% mỗi vòng mua bán dễ ăn hết biên lợi nhuận. Nếu Python quá chậm thì lúc này mới cân nhắc viết lại `engine` bằng C++. *(Đổi hướng 2026-12-09: nến 15 phút chỉ dùng để đo biến động và khớp lệnh, tín hiệu vẫn tần suất thấp; xem mục 21.)*
 - *Đổi số hiệu (chốt 2026-12-07):* trước đây v3 là nến 15 phút và v4 là ML; nay đổi chỗ và ML làm trước. Lý do: nến nhỏ hơn không thêm lệnh độc lập (v2 trên nến giờ chỉ có 62 đến 100 lệnh Validation, ngang v1 nến ngày), còn walk-forward dùng dữ liệu hiện có tốt hơn. Các tài liệu khác đã được đổi theo số mới.
 - **v5:** paper trading trên Binance Testnet, kèm module **cầu dao an toàn** (xem `PROJECT.md` mục 5: ngắt khi sụt vốn vượt ngưỡng, giới hạn lỗ ngày, dừng khi mất dữ liệu giá hoặc lỗi API) và nhật ký giao dịch.
 - **v6:** chỉ khi các bước trước đều qua tiêu chí và Khoa tự quyết định: thử live với số tiền rất nhỏ, API key chỉ bật quyền trade, tắt rút tiền, giới hạn theo IP. Việc bấm chạy ở bước này do chính Khoa thực hiện.
+- **Hướng dài hạn (định hướng, chưa làm, không đổi gì ở v1 đến v6):** hội đồng cố định nhiều cố vấn, cỡ lệnh theo từng đồng và quy tắc thích nghi theo thời gian. Xem mục 20.
 
 ---
 
@@ -737,3 +738,202 @@ Khoa đã chọn mặc định ở cả 6 câu (2026-12-09). Thêm: tiêu chí "
 | 4 | Thêm trailing stop `TS` (N = 6) | **Không** |
 | 5 | Registry Forward thứ hai cho lớp phủ đạt yêu cầu | Có, nếu có lớp phủ đạt |
 | 6 | Làm Phần B trước v4, hay v4 trước | Phần B trước (nhỏ, dùng lại dữ liệu nến giờ) |
+
+## 20. Hướng dài hạn: hội đồng cố định và quy tắc thích nghi (thêm 2026-12-09, **định hướng, chưa duyệt chi tiết, chưa làm**)
+
+Mục này ghi lại một ý Khoa nêu ngày 2026-12-09: hệ thống cuối cùng không chỉ là một chiến lược cho từng đồng, mà là một "hội đồng" nhiều cố vấn, có cỡ lệnh theo từng đồng, và tự cập nhật theo thời gian. Mục này chốt **nguyên tắc** để các phiên bản sau không phá cách kiểm chứng của mục 8 và 17.2. Nó không đổi gì ở v1 đến v6 và không thêm cấu hình nào vào N của DSR.
+
+### 20.1 Ba tầng và hiện trạng
+
+| Tầng | Câu hỏi | Hiện trạng (2026-12-09) |
+|---|---|---|
+| 1. Tín hiệu | Mỗi cố vấn nói gì về từng đồng? | Có: 4 cố vấn đã đăng ký ở Forward (`donchian_v21`, `sma_v21`, `rsi_v21`, `ml_v3`). Chưa có cố vấn nào đủ bằng chứng |
+| 2. Cỡ lệnh | Mỗi đồng giữ bao nhiêu phần vốn? | Có công cụ: `engine_frac.py`. Lớp phủ biến động `VT`, `DVT` (mục 19) đạt trên Train nhưng **trượt trên Validation**, nên chưa có cách chia cỡ lệnh nào được duyệt |
+| 3. Chọn cố vấn | Lúc này nghe ai, nghe bao nhiêu? | Chưa có. Đây là tầng rủi ro nhất (20.3) |
+
+### 20.2 Hội đồng cố định (làm trước tầng 3)
+
+- Mỗi cố vấn $k$ xuất ra trọng số mục tiêu $w_{k,c,t} \in [0, 1]$ cho đồng $c$ (cùng giao diện với `engine_frac.py`). Hội đồng tính $w_{c,t} = \sum_k \alpha_k \, w_{k,c,t}$ với $\alpha_k \ge 0$, $\sum_k \alpha_k = 1$, nên $w_{c,t} \le 1$ và **không có đòn bẩy**.
+- $\alpha_k$ **cố định và đăng ký trước** (mặc định chia đều). Không học, không cập nhật theo kết quả.
+- Chỉ cố vấn nào **đã có bằng chứng riêng** (qua cổng h1 đến h4 của 8.1.2 trên dữ liệu Forward) mới được vào hội đồng. Lý do: trung bình của các tín hiệu không có lợi thế vẫn không có lợi thế; hội đồng chỉ giảm dao động, không tạo ra edge.
+- Cỡ lệnh theo từng đồng (tầng 2) chỉ được thêm khi có cách đặt tham số **đăng ký trước** và không lặp lại lỗi của mục 19: một mục tiêu biến động $\sigma^\ast$ cố định lấy từ Train không bật trên Validation vì biến động Validation thấp hơn hẳn (`doc/risk_report.md` mục 4.4).
+- Mỗi cấu hình hội đồng là **một cấu hình đăng ký trước**: tính vào N, ghi trước khi chạy, và đánh giá thật chỉ trên dữ liệu Forward (luật dừng 17.2). Tiêu chí "đáng dùng" viết theo mẫu 8.1.2 và 19.4 **trước** khi chạy, và phải so với từng cố vấn riêng lẻ và với buy and hold cùng biến động.
+
+### 20.3 Tự chọn cố vấn: hoãn
+
+"Tháng này nghe cố vấn nào" tự nó là một chiến lược chọn chiến lược, và cần bằng chứng riêng. Lý do hoãn:
+
+- Xếp hạng giữa các cố vấn **không bền**: tương quan hạng Train và Validation của `donchian` là +0.46, của `sma_cross` là −0.37 (`doc/v2_1_feedback.md`).
+- Mỗi luật chọn thêm tham số (độ dài cửa sổ chấm điểm, cách chấm, cách chia trọng số) và thêm vào N. Dữ liệu hiện chỉ có vài chục lệnh độc lập mỗi cấu hình, nên rất dễ khớp nhiễu. Bài học v3: mô hình học nhãn xáo vẫn đạt Sharpe 0.48.
+- Điều kiện để mở lại: ít nhất vài cố vấn đã có bằng chứng Forward; luật chọn là **một luật cố định đăng ký trước**; chỉ đánh giá trên Forward; phải thắng hội đồng cố định (20.2) chứ không chỉ thắng cố vấn đơn lẻ.
+
+### 20.4 Quy tắc thích nghi theo thời gian
+
+Thị trường đổi trạng thái, nên hệ thống được phép cập nhật, nhưng theo các quy tắc sau:
+
+1. **Luật cập nhật đóng băng, chỉ tham số được di chuyển.** Cho phép: huấn luyện lại theo lịch cố định như 17.4 (đầu mỗi tháng, cửa sổ mở rộng, tối thiểu 12 tháng lịch sử, cách ly nhãn). Không cho phép khi đang chạy: đổi luật, đổi tập cố vấn, đổi ngưỡng bằng tay hay theo cảm nhận.
+2. **Champion và challenger.** Bản đang chạy là champion. Bản cập nhật hoặc mô hình mới chạy bóng (ghi tín hiệu như Forward, không đặt lệnh). Chỉ thay champion khi challenger thỏa tiêu chí đăng ký trước trên dữ liệu thời gian thực **từ ngày đăng ký**, tối thiểu 3 tháng. Mỗi lần xét thay là một phép thử, ghi vào sổ N.
+3. **Bằng chứng tính từ ngày đổi.** Bản mới không thừa hưởng bằng chứng của bản cũ; đồng hồ Forward của nó bắt đầu từ ngày đăng ký. Một thay đổi không đo được hiệu quả thì xem như bắt đầu lại từ đầu.
+4. **Nhật ký thay đổi** ở `doc/adapt_log.md` (mẫu như `forward_log.md`): ngày, commit, lý do, tiêu chí đã đăng ký, kết quả.
+5. **Cầu dao là báo động, không phải bộ tối ưu.** Khi vượt ngưỡng (mục 19.3) hệ thống dừng hoặc giảm vị thế và báo Khoa; **không** tự tối ưu lại ngay sau cú sốc (dễ khớp vào đúng cú sốc đó).
+6. Trong thời gian Forward chạy, 18.9 (đóng băng code, không nâng cấp thư viện) vẫn áp dụng cho mọi cập nhật.
+
+### 20.5 Thứ tự mức phức tạp
+
+Mỗi mức chỉ mở khi mức trước đã có bằng chứng Forward, và không mức nào được dùng tiền thật nếu chưa qua paper trading (v5).
+
+| Mức | Nội dung |
+|---|---|
+| 0 | Một chiến lược đứng yên, kèm cầu dao (v5 rồi v6) |
+| 1 | Huấn luyện lại theo lịch cố định (chỉ cho mô hình ML, và chỉ khi nó qua cổng) |
+| 2 | Hội đồng cố định (20.2) |
+| 3 | Champion và challenger (20.4, điều 2) |
+| 4 | Tự chọn cố vấn (20.3) |
+
+Chi tiết từng mức (tiêu chí, N, bước làm) viết khi tới lúc làm, theo mẫu mục 17 đến 19, và cần Khoa duyệt riêng.
+
+---
+
+## 21. Thiết kế v4: nến 15 phút để đo và khớp lệnh, tín hiệu xu hướng nhiều cửa sổ (đề xuất 2026-12-09, **đã duyệt 2026-12-09** theo các mặc định ở 21.9)
+
+### 21.1 Vì sao đổi hướng so với mục 16
+
+Mục 16 viết rằng v4 là "nến 15 phút với chiến lược thiết kế riêng cho khung ngắn". Tổng quan tài liệu (`reports/Rủi ro và lướt sóng crypto.md`) và kết quả của dự án đều chỉ theo hướng ngược lại:
+
+- **Chưa có bằng chứng ngoài mẫu sau phí nào cho chiến lược trong ngày trên 5 đồng này.** Mọi nghiên cứu có tính phí đều thấy lợi thế biến mất (Jaquart et al. 2021) hoặc thua buy & hold (Mroziewicz & Ślepaczuk 2026). Cohen (2023) thấy nến 60–120 phút tốt hơn 5–15 phút.
+- **Phí là bức tường.** Một vòng mua bán tốn khoảng 0.3%. Ở khung 15 phút, biên lợi nhuận mỗi lệnh thường nhỏ hơn mức này.
+- **Nến nhỏ hơn không thêm lệnh độc lập** (mục 16, lý do đổi số hiệu 2026-12-07).
+- Ý tưởng tín hiệu có cơ sở nhất là **ensemble Donchian nhiều cửa sổ, có định cỡ theo biến động** (Zarattini, Pagani & Barbon 2025; gần với CTREND của Fieberg et al. 2025). Cả hai đều giao dịch thưa.
+
+Vì vậy v4 đề xuất dùng nến 15 phút cho hai việc **đo và khớp lệnh**, còn tín hiệu vẫn ở tần suất thấp:
+
+1. **Khớp lệnh thực tế hơn:** đo kết quả thay đổi thế nào khi lệnh khớp trễ 15–30 phút. Bot Forward chạy lúc phút thứ 10 của mỗi giờ, nên khớp đúng giá mở của giờ là quá lạc quan.
+2. **Ước lượng biến động chính xác hơn** từ lợi suất 15 phút, dùng cho định cỡ vị thế.
+3. **Một tín hiệu mới đăng ký trước:** ensemble Donchian nhiều cửa sổ, có và không có định cỡ theo biến động.
+
+Ràng buộc: tuân thủ 18.9 (không sửa hành vi của code đóng băng, không nâng cấp thư viện). Code mới nằm ở file mới. Tuân thủ luật dừng 17.2: không chỉnh gì sau khi thấy Validation; đánh giá thật chỉ trên dữ liệu Forward.
+
+### 21.2 Dữ liệu 15 phút
+
+- Tải nến `15m` cho 5 đồng bằng hàm có sẵn `data.download_symbol(symbol, interval="15m")`. Gọi hàm cũ với tham số mới, không sửa code.
+- Dữ liệu có từ 2017-08-17 (BTC, ETH), 2017-11-06 (BNB), 2018-05-04 (XRP), 2020-08-11 (SOL). Mỗi cặp có 10–33 khoảng trống, dài nhất 33.8 giờ (2018-02-08).
+- Nến bị lấp giữ cờ `filled` như hiện tại. Khi tính biến động, lợi suất chạm nến bị lấp được coi là **thiếu**, không phải bằng 0. Không vào lệnh trên nến bị lấp: lệnh rơi vào nến bị lấp dời sang nến thật kế tiếp.
+- Kiểm tra trước khi dùng: giá đóng của nến 15 phút cuối mỗi giờ phải **bằng hệt** giá đóng nến 1 giờ; giá mở của nến 15 phút đầu mỗi giờ phải bằng giá mở nến 1 giờ (trừ các nến bị lấp). Lệch là dừng.
+- Kích thước khoảng 300 nghìn nến mỗi đồng. Chỉ cần cho biến động và giá khớp lệnh; engine vẫn chạy trên lưới 1 giờ.
+
+### 21.3 Chia dữ liệu
+
+Giữ nguyên mốc của 8.1.1: Train đến 2023-12-31, Validation 2024-01-01 đến 2026-06-30, Holdout mềm 2026-07-01 đến 2026-12-04, sau đó là Forward.
+
+- **v4 không chọn tham số trên dữ liệu.** Mọi tham số ở 21.4 chốt từ tài liệu, trước khi chạy. Vì vậy cả Train lẫn Validation đều chỉ là **chẩn đoán**. Train cũng đã bị nhìn ở v2 (cùng đường giá).
+- Ghi chú trung thực: định cỡ thích nghi ở 21.4 được thiết kế **sau** khi đã biết từ mục 19 rằng biến động Validation thấp hơn Train. Đây là thông tin từ Validation, nên kết quả Validation của cấu hình `E1` càng không phải bằng chứng.
+- **Holdout mềm** (chưa từng chạy ở khung giờ) chỉ chạy một lần, chỉ cho cấu hình qua 21.6, và chỉ khi Khoa quyết định (21.9).
+
+### 21.4 Tín hiệu và cấu hình (đăng ký trước, N = 2)
+
+**Ensemble Donchian.** Dùng lại chiến lược `donchian` đang đóng băng, không sửa. Có $K = 6$ tín hiệu con trên nến 1 giờ. Tín hiệu con $k$ có cửa sổ vào $n_k$ ngày và cửa sổ ra $n_k/2$ ngày (đổi sang số nến giờ), dải 0:
+
+| $k$ | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| $n_k$ (ngày) | 10 | 20 | 40 | 80 | 160 | 320 |
+
+Các cửa sổ nhân đôi, phủ khoảng Zarattini et al. dùng (vài ngày đến khoảng một năm). Chọn từ tài liệu, không thử trên dữ liệu. Trọng số ensemble:
+
+$$e_{c,t} = \frac{1}{K}\sum_{k=1}^{K} s_{k,c,t} \in \{0, \tfrac16, \dots, 1\}$$
+
+**Hai cấu hình:**
+
+| Mã | Trọng số mục tiêu | Ghi chú |
+|---|---|---|
+| `E0` | $w = e$ | Chỉ tín hiệu |
+| `E1` | $w = e \cdot \min\!\big(1, \sigma^\ast_t / \hat\sigma_t\big)$ | Định cỡ theo biến động, mục tiêu **thích nghi** |
+
+Cho `E1`:
+
+- $\hat\sigma_t$ là độ lệch chuẩn EWMA của lợi suất **15 phút**, half-life 30 ngày (2880 nến 15 phút), năm hóa $\sqrt{4 \cdot 24 \cdot 365}$. Lấy giá trị tại nến 15 phút cuối của giờ $t$, nên chỉ dùng thông tin đến hết giờ $t$.
+- $\sigma^\ast_t$ là **trung vị của $\hat\sigma$ trong 365 ngày trước** $t$ (cửa sổ trượt, nhân quả). Cần ít nhất 180 ngày; trước đó hệ số là 1.
+- Đây là bài học trực tiếp từ mục 19: $\sigma^\ast$ cố định lấy từ Train không bao giờ bật khi thị trường dịu đi. Với $\sigma^\ast_t$ trượt, lớp phủ bật khoảng một nửa thời gian **ở mọi giai đoạn**.
+
+Cả hai cấu hình:
+
+- Chạy bằng `engine_frac.py`, không đòn bẩy ($w \le 1$).
+- Dải không giao dịch 0.1: chỉ cân lại khi $|w_{\text{mục tiêu}} - w_{\text{hiện tại}}| > 0.1$. Mỗi bước ensemble là 1/6 ≈ 0.167, nên luôn được thực hiện. Vào và ra hẳn (về 0 hoặc từ 0) luôn được thực hiện.
+- Tham số dùng chung cho 5 đồng; mỗi đồng chiếm 1/5 vốn như A9.
+
+**N = 2.** N toàn dự án tăng từ 148 (136 của v2.1, 8 của v3, 4 của mục 19) lên 150. Báo DSR với cả N = 2 và N = 150.
+
+**Không đưa vào:**
+- Chiến lược giao dịch ở tần suất 15 phút: lý do ở 21.1.
+- Cắt lỗ: 19.4 đã không đưa vào.
+- `VT` với $\sigma^\ast$ cố định: đã trượt ở mục 19.
+
+### 21.5 Khớp lệnh thực tế hơn (chẩn đoán, không tính vào N)
+
+Hiện nay quyết định ở giá đóng của giờ $t$ và khớp ở **giá mở của giờ $t+1$**. Bot thật chạy lúc phút thứ 10, đặt lệnh khoảng phút 10–15. Đo độ nhạy bằng cách thay mảng giá khớp đưa vào engine (engine không đổi):
+
+| Mã | Giá khớp |
+|---|---|
+| `L0` | Giá mở giờ $t+1$ (như hiện nay) |
+| `L15` | Giá mở của nến 15 phút thứ hai trong giờ $t+1$ (trễ 15 phút) |
+| `L30` | Giá mở của nến 15 phút thứ ba (trễ 30 phút) |
+
+- Chạy cho `donchian_v21`, `sma_v21` (đóng băng), `E0` và `E1`, trên Train và Validation, ở phí 1× và 2×.
+- Báo thay đổi của lợi nhuận, Sharpe và MDD so với `L0`. Báo thêm **trượt giá ngầm** trung bình mỗi lệnh, tức $|$giá khớp `L15` − giá mở giờ$| /$ giá mở giờ, tách riêng lệnh mua và lệnh bán. Con số này cho biết mức trượt giá 0.05% mỗi chiều đang giả định có đủ hay không.
+- Đây là kiểm tra độ bền, không dùng để chọn cấu hình.
+
+### 21.6 Tiêu chí "đáng đưa vào Forward"
+
+Một cấu hình `E0` hoặc `E1` phải qua **tất cả** các điều kiện sau, trên danh mục, sau phí và trượt giá. q1, q4, q5 xét trên **cả Train và Validation**; q2, q3 chỉ xét trên Validation:
+
+- **q1.** Qua cổng h1 đến h4 của 8.1.2.
+- **q2.** Sharpe ngày không thấp hơn `donchian_v21` đóng băng, ở cả phí 1× và 2×. **Chỉ xét trên Validation**: `donchian_v21` được chọn là tốt nhất trên Train, nên so trên Train là bất lợi một cách không công bằng cho cấu hình mới. Train chỉ báo cáo.
+- **q3.** Max drawdown không tệ hơn `donchian_v21` (chỉ xét trên Validation, cùng lý do).
+- **q4.** Độ bền khớp lệnh: với `L15`, vẫn qua h1 và h3.
+- **q5.** Số lần giao dịch (kể cả cân lại) không quá 60 mỗi đồng mỗi năm, như m5.
+
+Báo cáo thêm (không phải tiêu chí):
+- so với buy & hold cùng biến động;
+- MDD, CVaR, MDD 1 năm bootstrap;
+- vòng quay, tỉ trọng trung bình, thời gian có vị thế;
+- điểm chi phí hòa vốn;
+- kết quả theo năm;
+- DSR với N = 2 và N = 150; PBO trên 2 cấu hình là vô nghĩa nên không tính.
+
+Qua 21.6 vẫn **không phải bằng chứng**: chỉ có nghĩa là đủ điều kiện để chạy Holdout mềm (nếu Khoa đồng ý) rồi vào Forward.
+
+### 21.7 Kiểm thử phần mềm bổ sung
+
+- **Khớp dữ liệu:** giá đóng nến 15 phút cuối giờ bằng giá đóng nến 1 giờ, giá mở nến 15 phút đầu giờ bằng giá mở nến 1 giờ (21.2), trên dữ liệu thật.
+- **Không look-ahead:** cắt cụt dữ liệu sau $t$ thì $e_t$, $\hat\sigma_t$, $\sigma^\ast_t$ và $w_t$ không đổi. Kiểm ở nhiều điểm cắt, gồm ranh giới giờ (nến 15 phút thứ 1 và thứ 4 của một giờ).
+- **Ensemble:** với $K = 1$, kết quả **bằng hệt** `donchian` đơn qua `engine.run`. Trọng số chỉ nhận các giá trị $j/6$.
+- **Nến bị lấp:** lợi suất chạm nến bị lấp không vào $\hat\sigma$; lệnh không khớp trên nến bị lấp.
+- **`L0`** cho kết quả bằng hệt cách chạy hiện tại; `L15` và `L30` lấy đúng giá mở nến 15 phút (kiểm tay trên dữ liệu nhỏ).
+- Toàn bộ test cũ qua, `scripts/forward_check.py` vẫn khớp, `git diff` không đụng file đóng băng.
+
+### 21.8 Các bước làm
+
+| Bước | Nội dung | Ai |
+|---|---|---|
+| V0 | Khoa duyệt mục này và các câu 21.9 | Khoa |
+| V1 | Tải nến 15 phút, chạy kiểm tra 21.2, báo số khoảng trống từng đồng | Claude |
+| V2 | Code ở file mới (`v4.py`: ensemble, $\hat\sigma$ 15 phút, $\sigma^\ast_t$ trượt, mảng giá khớp `L*`; thêm lệnh `v4-backtest` vào `cli.py` bằng hàm mới), config `configs/v4.yaml`, test 21.7 | Gemini viết, Claude xem lại |
+| V3 | Commit config đăng ký trước, rồi chạy Train và Validation, viết `doc/v4_report.md` | Claude |
+| V4 | Nếu có cấu hình qua 21.6 và Khoa đồng ý: chạy Holdout mềm một lần (cổng h1 đến h4) | Khoa quyết, Claude chạy |
+| V5 | Nếu vẫn qua: registry Forward thứ hai (`configs/forward_registry_v4.yaml`, thư mục `data/forward_v4/`, đồng hồ $T_0$ riêng), chạy cùng tác vụ mỗi giờ. Registry hiện tại không bị đụng tới | Khoa bắt đầu đồng hồ |
+
+Nếu không cấu hình nào qua 21.6 thì v4 kết thúc bằng báo cáo "chưa có bằng chứng", vẫn giữ kết quả đo khớp lệnh (21.5) cho v5.
+
+### 21.9 Quyết định cần Khoa chốt
+
+| # | Câu hỏi | Mặc định đề xuất |
+|---|---|---|
+| 1 | Đổi hướng v4: dùng nến 15 phút để đo và khớp lệnh, tín hiệu vẫn tần suất thấp (thay cho "chiến lược khung ngắn" ở mục 16) | Có |
+| 2 | Tín hiệu: ensemble Donchian 6 cửa sổ 10–320 ngày, cửa sổ ra bằng một nửa | Có |
+| 3 | Lưới: `E0` (chỉ tín hiệu) và `E1` (định cỡ với $\sigma^\ast$ trượt 365 ngày), N = 2 | Có |
+| 4 | Kiểm tra khớp trễ `L15`, `L30`, có q4 (vẫn qua h1, h3 khi trễ 15 phút) | Có |
+| 5 | Tiêu chí 21.6 (q1 đến q5; so với `donchian_v21` chỉ trên Validation) | Giữ như trên; ngưỡng q5 sửa được **trước** khi chạy |
+| 6 | Holdout mềm cho v4 | Chỉ khi có cấu hình qua 21.6, và Khoa quyết lúc đó |
+| 7 | Registry Forward thứ hai cho v4 | Có, nếu qua Holdout mềm |
+| 8 | Code do Gemini viết, Claude xem lại (như mục 19) | Có |
+
+**Đã duyệt (2026-12-09):** Khoa chọn mặc định ở cả 8 câu.
