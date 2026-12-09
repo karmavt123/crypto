@@ -404,7 +404,7 @@ Mục tiêu là tiến dần đến điều kiện gần giao dịch thực tế
 - **v3:** mô hình ML dự đoán lên/xuống với walk-forward, trên nến 1 giờ, lấy `donchian` (và buy and hold cùng độ biến động) làm baseline phải thắng. Chỉ số phân loại như ROC-AUC khoảng 0.6 không đủ để có lãi sau chi phí, nên phải đánh giá bằng lợi nhuận ròng. Báo cáo mọi mô hình và ngưỡng đã thử, và tính tất cả vào N của DSR. Thiết kế chi tiết ở mục 17 (đề xuất, chờ duyệt).
 - **v4: nến 15 phút.** Mọi yêu cầu của v2, cộng thêm khối lượng dữ liệu lớn hơn nhiều. Chiến lược phải thiết kế riêng cho khung ngắn (không dùng lại luật cửa sổ dài như donchian 720), vì phí khoảng 0.3% mỗi vòng mua bán dễ ăn hết biên lợi nhuận. Nếu Python quá chậm thì lúc này mới cân nhắc viết lại `engine` bằng C++. *(Đổi hướng 2026-12-09: nến 15 phút chỉ dùng để đo biến động và khớp lệnh, tín hiệu vẫn tần suất thấp; xem mục 21.)*
 - *Đổi số hiệu (chốt 2026-12-07):* trước đây v3 là nến 15 phút và v4 là ML; nay đổi chỗ và ML làm trước. Lý do: nến nhỏ hơn không thêm lệnh độc lập (v2 trên nến giờ chỉ có 62 đến 100 lệnh Validation, ngang v1 nến ngày), còn walk-forward dùng dữ liệu hiện có tốt hơn. Các tài liệu khác đã được đổi theo số mới.
-- **v5:** paper trading trên Binance Testnet, kèm module **cầu dao an toàn** (xem `PROJECT.md` mục 5: ngắt khi sụt vốn vượt ngưỡng, giới hạn lỗ ngày, dừng khi mất dữ liệu giá hoặc lỗi API) và nhật ký giao dịch.
+- **v5:** paper trading trên Binance Testnet, kèm module **cầu dao an toàn** (xem `PROJECT.md` mục 5: ngắt khi sụt vốn vượt ngưỡng, giới hạn lỗ ngày, dừng khi mất dữ liệu giá hoặc lỗi API) và nhật ký giao dịch. Thiết kế chi tiết ở mục 22 (đề xuất, chờ duyệt).
 - **v6:** chỉ khi các bước trước đều qua tiêu chí và Khoa tự quyết định: thử live với số tiền rất nhỏ, API key chỉ bật quyền trade, tắt rút tiền, giới hạn theo IP. Việc bấm chạy ở bước này do chính Khoa thực hiện.
 - **Hướng dài hạn (định hướng, chưa làm, không đổi gì ở v1 đến v6):** hội đồng cố định nhiều cố vấn, cỡ lệnh theo từng đồng và quy tắc thích nghi theo thời gian. Xem mục 20.
 
@@ -613,7 +613,7 @@ Mỗi giờ `forward-update` tính lại tín hiệu từ chuỗi nến bằng *
 
 ## 19. Quản lý rủi ro: cầu dao cho v5 và lớp phủ rủi ro đăng ký trước (đề xuất 2026-12-09, **đã duyệt 2026-12-09** theo các mặc định ở 19.6)
 
-> **Trạng thái (2026-12-09): R1–R3 xong**, kết quả ở `doc/risk_report.md`. Phần B: cả 4 lớp phủ đạt trên Train nhưng **trượt trên Validation** (biến động Validation thấp hơn $\sigma^\ast$ nên lớp phủ gần như không bật); không chỉnh lại theo 17.2, nên **R4 bỏ**. Phần A: đã có bảng ngưỡng cho `donchian_v21` và `sma_v21`; R5 làm ở v5.
+> **Trạng thái (2026-12-09): R1–R3 xong**, kết quả ở `doc/risk_report.md`. Phần B: cả 4 lớp phủ đạt trên Train nhưng **trượt trên Validation** (biến động Validation thấp hơn $\sigma^\ast$ nên lớp phủ gần như không bật); không chỉnh lại theo 17.2, nên **R4 bỏ**. Phần A: đã có bảng ngưỡng cho `donchian_v21` và `sma_v21`. **R5 (mô phỏng cầu dao, 2026-12-09):** xong phần mô phỏng, xem `doc/r5_report.md` và module `src/crypto_bt/killswitch.py`; các số cuối (mức sàn tầng 3 và quy tắc tầng 2) do Khoa chốt ở v5, ngưỡng tính lại khi chọn chiến lược.
 
 ### 19.1 Tài liệu nói gì và mục tiêu
 
@@ -724,7 +724,7 @@ Quy tắc chung:
 | R2 | `engine_frac.py`, `risk.py`, `risk-backtest`, test (19.4) | AI viết code, Claude xem lại |
 | R3 | Tính $\sigma^\ast$ trên Train, commit config, chạy Phần B trên Train và Validation, viết `doc/risk_report.md` | Claude (xong 2026-12-09, commit `81d68fc`) |
 | R4 | Nếu Khoa đồng ý: registry Forward thứ hai và bắt đầu đồng hồ của nó | Khoa (bỏ: không lớp phủ nào đạt) |
-| R5 | Bảng ngưỡng cầu dao cho chiến lược được chọn ở v5 (Phần A) | Claude tính, Khoa chốt số |
+| R5 | Bảng ngưỡng cầu dao cho chiến lược được chọn ở v5 (Phần A) và mô phỏng cầu dao | Claude tính, Khoa chốt số (mô phỏng xong 2026-12-09, `doc/r5_report.md`; chốt số và tính lại khi chọn chiến lược) |
 
 ### 19.6 Quyết định cần Khoa chốt
 
@@ -857,7 +857,7 @@ Cho `E1`:
 - $\hat\sigma_t$ là độ lệch chuẩn EWMA của lợi suất **15 phút**, half-life 30 ngày (2880 nến 15 phút), năm hóa $\sqrt{4 \cdot 24 \cdot 365}$. Lấy giá trị tại nến 15 phút cuối của giờ $t$, nên chỉ dùng thông tin đến hết giờ $t$.
 - **Cách tính khi thiếu lợi suất** (nến bị lấp, 21.2): EWMA của bình phương lợi suất theo pandas `ewm(halflife=2880, adjust=False, ignore_na=True, min_periods=2880)`. Với `ignore_na=True`, chỗ thiếu bị bỏ qua như thể không tồn tại: trọng số chỉ giảm dần theo **số lợi suất có thật**, không theo thời gian trôi qua. Chọn cách này vì khoảng trống ngắn (dài nhất 33.8 giờ so với half-life 30 ngày), và nó giữ $\hat\sigma$ không đổi qua khoảng trống thay vì kéo nó về 0. Trong khoảng trống, $\hat\sigma$ giữ giá trị cuối cùng có được. `min_periods` đếm số lợi suất có thật.
 - $\sigma^\ast_t$ là **trung vị của $\hat\sigma$ trong 365 ngày trước** $t$ (cửa sổ trượt, nhân quả). Cần ít nhất 180 ngày giá trị $\hat\sigma$ **hợp lệ**, tức đếm sau 30 ngày khởi động riêng của EWMA; trước đó hệ số là 1.
-- Đây là bài học trực tiếp từ mục 19: $\sigma^\ast$ cố định lấy từ Train không bao giờ bật khi thị trường dịu đi. Với $\sigma^\ast_t$ trượt, lớp phủ bật khoảng một nửa thời gian **ở mọi giai đoạn**.
+- Đây là bài học trực tiếp từ mục 19: $\sigma^\ast$ cố định lấy từ Train không bao giờ bật khi thị trường dịu đi. Với $\sigma^\ast_t$ trượt, lớp phủ bật theo thị trường (đo được 26 đến 70% số giờ tùy đồng và giai đoạn, xem `doc/v4_report.md` mục 5.5).
 
 Cả hai cấu hình:
 
@@ -952,3 +952,103 @@ Nếu không cấu hình nào qua 21.6 thì v4 kết thúc bằng báo cáo "ch�
 | 8 | Code do Gemini viết, Claude xem lại (như mục 19) | Có |
 
 **Đã duyệt (2026-12-09):** Khoa chọn mặc định ở cả 8 câu.
+
+---
+
+## 22. Thiết kế v5: bot chạy trên Binance Testnet (đề xuất 2026-12-09, **chờ Khoa duyệt**, chưa viết code)
+
+> **Trạng thái (2026-12-09): chỉ là thiết kế.** Chưa viết code, chưa tạo khóa, chưa chạy gì cho tới khi Khoa duyệt (bước T0). Mã bước dùng chữ **T** (bước của v5), để không lẫn với B (v4), F (Forward), R (mục 19). Phần cầu dao đã có code và test: `src/crypto_bt/killswitch.py`, kết quả hiệu chỉnh ở `doc/r5_report.md`.
+
+### 22.1 Mục tiêu và ranh giới
+
+- **Mục tiêu duy nhất của Testnet là kiểm "ống nước"**: từ tín hiệu đến lệnh trên sàn, đối soát với sàn, cầu dao, và khôi phục sau lỗi. **Không đo lợi nhuận.** Testnet không giống thị trường thật (giá khớp, độ sâu sổ lệnh, phí, độ trễ, số dư bị đặt lại), nên lãi hay lỗ trên Testnet **không** được dùng làm bằng chứng về chiến lược (luật 17.2 và mục 18 không đổi). Bằng chứng về chiến lược chỉ đến từ Forward.
+- **Quyền hạn không đổi** (`PROJECT.md`): Claude không đặt lệnh, không giữ khóa, không bấm chạy. Khoa tự tạo khóa API (Testnet trước; về sau chỉ bật quyền trade, tắt rút tiền, giới hạn IP) và tự bật bot. Code do Gemini viết, Claude xem lại, như mục 19 và 21.
+- **Chiến lược chạy thử** lấy từ registry đã đăng ký (18.2), mặc định `donchian_v21`. Chạy thử trên Testnet **không có nghĩa là chiến lược đó được chọn**; việc chọn chiến lược cho tiền thật (v6) tuân theo 18.2 và 22.6.
+- Chiến lược tần suất thấp chỉ vào lệnh khoảng 5 lần mỗi đồng mỗi năm, nên chờ tín hiệu thật thì ống nước gần như không bao giờ được thử. Vì vậy có thêm **diễn tập** (22.5): lệnh nhỏ theo kịch bản, tách khỏi chiến lược.
+- Sổ vốn: giữ nguyên giả định A8 và A9 (mỗi đồng một ngân sách độc lập, không tái cân bằng giữa các đồng). Trên sàn chỉ có một tài khoản, nên bot giữ **sổ ngân sách riêng cho từng đồng** và không để đồng này dùng tiền của đồng khác.
+
+### 22.2 Kiến trúc (các module tách rời, toàn bộ ở file mới, không đụng file đóng băng 18.9)
+
+| Module | Việc | Ghi chú |
+|---|---|---|
+| Nguồn tín hiệu | Tính trọng số mục tiêu của từng đồng từ nến giờ **đã đóng**, bằng đúng hàm đang chạy ở Forward (import, không sao chép) | Test: trọng số của bot bằng hệt tín hiệu Forward trên cùng dữ liệu |
+| Bộ thi hành | Đổi trọng số mục tiêu thành lệnh: lượng cần mua hoặc bán so với số đang giữ, làm tròn theo bộ lọc của sàn (`LOT_SIZE`, `MIN_NOTIONAL`, bước giá); lệnh `MARKET` ở v5 | Lệnh dưới mức tối thiểu bị bỏ và ghi lại. Phí trả bằng đồng vừa mua làm số dư thấp hơn số đã đặt, nên khi bán phải dùng số dư thực tế rồi mới làm tròn (có "bụi" nhỏ còn lại) |
+| Đối soát | Mỗi vòng, đọc số dư và lệnh mở từ sàn và so với trạng thái nội bộ | Lệch quá dung sai thì dừng (tầng 4) |
+| Cầu dao | Dùng `crypto_bt.killswitch`, ngưỡng từ cấu hình (`doc/r5_report.md`) | Độc lập với chiến lược; trạng thái chốt được lưu bền |
+| Kho trạng thái | Vị thế, nến cuối đã xử lý, lệnh đang chờ, trạng thái cầu dao (`to_dict`) | Ghi nguyên tử (ghi file tạm rồi đổi tên); khởi động lại luôn đọc từ đây |
+| Nhật ký | JSON Lines, chỉ ghi thêm: mọi quyết định, lệnh, phản hồi của sàn, lỗi | Không bao giờ chứa khóa |
+| Thông báo | Báo Khoa khi: cảnh báo, dừng, lỗi, cầu dao bắn, bot khởi động lại | Kênh do Khoa chọn (22.8) |
+
+Chu kỳ: mỗi giờ, vài phút sau khi nến đóng (giống Forward). Bot đặt lệnh sau giá mở một chút chứ không đúng lúc mở, nên độ trễ và trượt giá thật **được đo** (22.4), đúng phần mà 21.5 đã thử ở `L15` và `L30`. Mỗi lần chỉ chạy một bản (khóa tiến trình).
+
+### 22.3 Quy tắc an toàn bắt buộc
+
+1. **Ba chế độ, mặc định không đặt lệnh:** `dry-run` (không gọi bất kỳ điểm ghi nào của sàn, chỉ ghi nhật ký lệnh sẽ đặt), `testnet`, `live`. Địa chỉ sàn gắn cứng theo chế độ trong cấu hình. `live` bị từ chối nếu thiếu cờ riêng và một file xác nhận do Khoa tạo; chế độ không được suy ra từ biến môi trường.
+2. **Khóa API** đọc từ biến môi trường hoặc file nằm ngoài repo, không commit, không in ra nhật ký. Khóa Testnet và khóa thật là hai khóa khác nhau.
+3. **Lệnh idempotent:** mã lệnh do bot tự sinh từ (chiến lược, đồng, giờ mở nến, chiều) nên gửi lại không tạo lệnh trùng; sau khi hết thời gian chờ thì **truy vấn trạng thái theo mã lệnh**, không gửi lại mù.
+4. **Giới hạn cứng độc lập chiến lược:** giá trị tối đa mỗi lệnh và mỗi ngày trong cấu hình; vượt thì từ chối và báo lỗi (tầng 4).
+5. **Chỉ spot, long hoặc ngoài thị trường:** chỉ bán khi đang giữ, chỉ mua khi đủ USDT trong ngân sách của đồng đó; không vay, không đòn bẩy.
+6. **Dữ liệu và đồng hồ:** nến cuối quá cũ, nến thiếu hoặc không liên tục, giá lệch quá ngưỡng so với giá sàn, hoặc đồng hồ máy lệch quá ngưỡng so với giờ máy chủ sàn thì **không giao dịch** và báo lỗi (tầng 4).
+7. **Cầu dao chốt bền vững:** sau tầng 1b hoặc tầng 3 hoặc lỗi tầng 4, khởi động lại **không** mở khóa. Chỉ lệnh `rearm` do Khoa gõ bằng tay mới mở, và việc này được ghi vào nhật ký. Tầng 3 bán hết bằng lệnh `MARKET`.
+8. **Quy tắc tầng 2** theo quyết định R5 (22.8, câu 5): chặn mở vị thế mới và báo, không bán.
+9. **Khởi động lại luôn an toàn:** đọc trạng thái, đối soát với sàn **trước** khi làm gì khác; lệch thì dừng chờ Khoa.
+10. **Giới hạn tốc độ và cấm IP:** gặp mã 429 hoặc 418 thì dừng đặt lệnh và lùi dần.
+11. Không có AI hay LLM trong vòng ra quyết định (như `PROJECT.md`).
+
+### 22.4 Đo trong Testnet (để biết, không để chọn chiến lược)
+
+Độ trễ từ lúc nến đóng đến lúc lệnh khớp; **trượt giá thực** (giá khớp so với giá mở giờ, theo chiều bất lợi) để so với giả định 5 bp và với kết quả `L15`, `L30` ở 21.5; tỉ lệ lệnh bị từ chối hoặc bị bỏ vì dưới mức tối thiểu; số lần đối soát phát hiện lệch; số lần khởi động lại và kết quả khôi phục; phí thực tế ghi lại (Testnet có thể khác sàn thật).
+
+### 22.5 Kiểm thử phần mềm (bắt buộc trước khi chạy Testnet)
+
+Tách lớp sàn thành một giao diện; viết `FakeExchange` mô phỏng được: từ chối lệnh, hết thời gian chờ, khớp một phần, trùng mã lệnh, số dư lệch, mất mạng. Test bắt buộc:
+
+- Gửi lại sau hết thời gian chờ không tạo lệnh trùng.
+- Tiến trình bị dừng giữa lúc gửi lệnh và lúc ghi nhận, khởi động lại thì đối soát phục hồi đúng.
+- Khớp một phần được xử lý; lệnh dưới `MIN_NOTIONAL` bị bỏ và ghi lại; số dư thực tế (đã trừ phí) được dùng khi bán.
+- Số dư hoặc vị thế lệch với sổ nội bộ dẫn đến dừng.
+- Dữ liệu cũ hoặc thiếu nến dẫn đến không giao dịch.
+- Cầu dao: tầng 3 bán hết và vẫn dừng sau khi khởi động lại; lỗi tầng 4 chốt; không có `rearm` thì không mở lại.
+- `dry-run` không gọi điểm ghi nào của sàn (giả lập ném lỗi nếu bị gọi); `live` bị từ chối khi thiếu cờ và file xác nhận.
+- Trọng số mục tiêu của bot bằng hệt tín hiệu Forward trên cùng dữ liệu (phát lại).
+- Khóa API không xuất hiện trong nhật ký (quét văn bản).
+- Toàn bộ test cũ qua; `scripts/forward_check.py` vẫn khớp; `git diff` không đụng file đóng băng.
+
+**Diễn tập trên Testnet** (kịch bản có chủ đích, lệnh nhỏ): ngắt mạng giữa lúc đặt lệnh, dừng tiến trình giữa lúc đặt lệnh, khóa bị thu hồi hoặc IP sai, ngưỡng cầu dao đặt nhỏ để bắn thật, đồng hồ lệch.
+
+### 22.6 Cổng chuyển bước (đề xuất, đăng ký trước, Khoa chốt số)
+
+| Cổng | Điều kiện | Ghi chú |
+|---|---|---|
+| T-A: `dry-run` sang `testnet` | Mọi test 22.5 qua; `dry-run` chạy liên tục tối thiểu 14 ngày với trọng số bằng hệt Forward ở mọi nến; không vòng nào bị lỡ ngoài lúc máy tắt | Số 14 ngày là đề xuất |
+| T-B: `testnet` sang tiền thật nhỏ (v6) | Testnet chạy liên tục tối thiểu 60 ngày; không lệnh trùng, không lệnh vượt giới hạn cứng; mọi lệch đối soát được phát hiện trong một vòng; đã làm đủ các diễn tập 22.5 và bot hành xử đúng; độ trễ trung vị dưới 60 giây | Số 60 ngày và 60 giây là đề xuất |
+| T-C: chiến lược cho v6 | Tuân theo 18.2: một cấu hình đã qua cổng 8.1.2 **và** vượt buy and hold cùng độ biến động với khoảng tin cậy chặn dưới dương trên Forward | **Điều kiện này có thể không bao giờ thỏa**; khi đó dự án dừng ở v5 và đó là kết quả hợp lệ |
+| v6 | Số tiền nạp là số tiền Khoa chấp nhận mất; mức sàn tầng 3 theo số đó (xem `doc/r5_report.md`); khóa chỉ bật quyền trade, tắt rút tiền, giới hạn IP; **Khoa tự bấm chạy** | Không có chuyển tự động |
+
+Qua T-A và T-B chỉ nói rằng ống nước đáng tin, **không** nói chiến lược có lợi. T-C mới nói về chiến lược.
+
+### 22.7 Các bước làm
+
+| Bước | Nội dung | Ai |
+|---|---|---|
+| T0 | Khoa duyệt mục này và các câu 22.8 | Khoa |
+| T1 | Code (giao diện sàn, `FakeExchange`, bộ thi hành, đối soát, kho trạng thái, nhật ký, nối `killswitch`) ở file mới, cấu hình mẫu, test 22.5 | Gemini viết, Claude xem lại |
+| T2 | Chạy `dry-run` trên máy của Khoa, đối chiếu trọng số với Forward | Khoa chạy |
+| T3 | Khoa tạo khóa Testnet, đặt ngoài repo, bật chế độ `testnet` | Khoa |
+| T4 | Diễn tập 22.5 và chạy liên tục; báo cáo hằng tháng `doc/testnet_report_YYYY-MM.md` (các số ở 22.4) | Khoa chạy, Claude xem lại |
+| T5 | Xét cổng T-B và T-C | Khoa quyết |
+
+### 22.8 Quyết định cần Khoa chốt
+
+| # | Câu hỏi | Mặc định đề xuất |
+|---|---|---|
+| 1 | Testnet chỉ kiểm ống nước, không phải bằng chứng lợi nhuận | Có |
+| 2 | Chiến lược chạy Testnet | `donchian_v21` (kèm diễn tập); không có nghĩa là được chọn cho v6 |
+| 3 | Kênh thông báo (email, Telegram, ...) | Khoa chọn |
+| 4 | Chạy ở đâu | Laptop như Forward cho `dry-run` và Testnet (laptop ngủ thì lỡ vòng, bot coi là dữ liệu cũ và không giao dịch); cân nhắc máy luôn bật có IP cố định trước v6 |
+| 5 | Tầng 2 (lỗ ngày) | Chặn mở vị thế mới và báo, **không bán** (R5: bán hết làm xấu đi); hiệu chỉnh lại ngưỡng trên cùng cách đo với bot |
+| 6 | Mức sàn tầng 3 | Chốt khi tới v6, theo số tiền chấp nhận mất; `doc/r5_report.md` mục 4.2 |
+| 7 | Giới hạn cứng giá trị mỗi lệnh và mỗi ngày | Khoa chọn; mặc định bằng ngân sách của một đồng |
+| 8 | Loại lệnh ở v5 | `MARKET` (đơn giản); lệnh giới hạn để dành cho v6 nếu đo thấy trượt giá đáng kể |
+| 9 | Các số ở cổng 22.6 (14 ngày, 60 ngày, 60 giây) | Giữ như đề xuất, sửa được trước T0 |
+| 10 | Code do Gemini viết, Claude xem lại | Có |
