@@ -612,6 +612,8 @@ Mỗi giờ `forward-update` tính lại tín hiệu từ chuỗi nến bằng *
 
 ## 19. Quản lý rủi ro: cầu dao cho v5 và lớp phủ rủi ro đăng ký trước (đề xuất 2026-12-09, **đã duyệt 2026-12-09** theo các mặc định ở 19.6)
 
+> **Trạng thái (2026-12-09): R1–R3 xong**, kết quả ở `doc/risk_report.md`. Phần B: cả 4 lớp phủ đạt trên Train nhưng **trượt trên Validation** (biến động Validation thấp hơn $\sigma^\ast$ nên lớp phủ gần như không bật); không chỉnh lại theo 17.2, nên **R4 bỏ**. Phần A: đã có bảng ngưỡng cho `donchian_v21` và `sma_v21`; R5 làm ở v5.
+
 ### 19.1 Tài liệu nói gì và mục tiêu
 
 Tổng hợp tài liệu ở `reports/Rủi ro và lướt sóng crypto.md` (ghi chú nguồn ở `research_notes/Rủi ro và lướt sóng crypto/`). Ba điều quyết định thiết kế:
@@ -719,8 +721,8 @@ Quy tắc chung:
 |---|---|---|
 | R1 | Khoa duyệt 19.3, 19.4 và các quyết định 19.6 | Khoa |
 | R2 | `engine_frac.py`, `risk.py`, `risk-backtest`, test (19.4) | AI viết code, Claude xem lại |
-| R3 | Tính $\sigma^\ast$ trên Train, commit config, chạy Phần B trên Train và Validation, viết `doc/risk_report.md` | Claude |
-| R4 | Nếu Khoa đồng ý: registry Forward thứ hai và bắt đầu đồng hồ của nó | Khoa |
+| R3 | Tính $\sigma^\ast$ trên Train, commit config, chạy Phần B trên Train và Validation, viết `doc/risk_report.md` | Claude (xong 2026-12-09, commit `81d68fc`) |
+| R4 | Nếu Khoa đồng ý: registry Forward thứ hai và bắt đầu đồng hồ của nó | Khoa (bỏ: không lớp phủ nào đạt) |
 | R5 | Bảng ngưỡng cầu dao cho chiến lược được chọn ở v5 (Phần A) | Claude tính, Khoa chốt số |
 
 ### 19.6 Quyết định cần Khoa chốt
