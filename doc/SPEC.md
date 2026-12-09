@@ -613,7 +613,7 @@ Mỗi giờ `forward-update` tính lại tín hiệu từ chuỗi nến bằng *
 
 ## 19. Quản lý rủi ro: cầu dao cho v5 và lớp phủ rủi ro đăng ký trước (đề xuất 2026-12-09, **đã duyệt 2026-12-09** theo các mặc định ở 19.6)
 
-> **Trạng thái (2026-12-09): R1–R3 xong**, kết quả ở `doc/risk_report.md`. Phần B: cả 4 lớp phủ đạt trên Train nhưng **trượt trên Validation** (biến động Validation thấp hơn $\sigma^\ast$ nên lớp phủ gần như không bật); không chỉnh lại theo 17.2, nên **R4 bỏ**. Phần A: đã có bảng ngưỡng cho `donchian_v21` và `sma_v21`. **R5 (mô phỏng cầu dao, 2026-12-09):** xong phần mô phỏng, xem `doc/r5_report.md` và module `src/crypto_bt/killswitch.py`; các số cuối (mức sàn tầng 3 và quy tắc tầng 2) do Khoa chốt ở v5, ngưỡng tính lại khi chọn chiến lược.
+> **Trạng thái (2026-12-09): R1–R3 xong**, kết quả ở `doc/risk_report.md`. Phần B: cả 4 lớp phủ đạt trên Train nhưng **trượt trên Validation** (biến động Validation thấp hơn $\sigma^\ast$ nên lớp phủ gần như không bật); không chỉnh lại theo 17.2, nên **R4 bỏ**. Phần A: đã có bảng ngưỡng cho `donchian_v21` và `sma_v21`. **R5 (mô phỏng cầu dao, 2026-12-09):** xong phần mô phỏng, xem `doc/r5_report.md` và module `src/crypto_bt/killswitch.py`. Khoa duyệt 2026-12-10: ngưỡng tầng 1 và 1b ở `doc/r5_report.md` mục 3, tầng 2 chặn mở mới và không bán, chốt hẳn sau tầng 1b và 3; mức sàn tầng 3 chốt ở v6; ngưỡng tính lại khi chọn chiến lược.
 
 ### 19.1 Tài liệu nói gì và mục tiêu
 
@@ -955,9 +955,9 @@ Nếu không cấu hình nào qua 21.6 thì v4 kết thúc bằng báo cáo "ch�
 
 ---
 
-## 22. Thiết kế v5: bot chạy trên Binance Testnet (đề xuất 2026-12-09, **chờ Khoa duyệt**, chưa viết code)
+## 22. Thiết kế v5: bot chạy trên Binance Testnet (đề xuất 2026-12-09, **đã duyệt 2026-12-10**)
 
-> **Trạng thái (2026-12-09): chỉ là thiết kế.** Chưa viết code, chưa tạo khóa, chưa chạy gì cho tới khi Khoa duyệt (bước T0). Mã bước dùng chữ **T** (bước của v5), để không lẫn với B (v4), F (Forward), R (mục 19). Phần cầu dao đã có code và test: `src/crypto_bt/killswitch.py`, kết quả hiệu chỉnh ở `doc/r5_report.md`.
+> **Trạng thái (2026-12-10): T0 xong** (Khoa duyệt cả 10 câu 22.8, xem cuối mục). Chưa viết code, chưa tạo khóa, chưa chạy gì; bước kế tiếp là T1. Mã bước dùng chữ **T** (bước của v5), để không lẫn với B (v4), F (Forward), R (mục 19). Phần cầu dao đã có code và test: `src/crypto_bt/killswitch.py`, kết quả hiệu chỉnh ở `doc/r5_report.md`.
 
 ### 22.1 Mục tiêu và ranh giới
 
@@ -1033,7 +1033,7 @@ Qua T-A và T-B chỉ nói rằng ống nước đáng tin, **không** nói chi�
 
 | Bước | Nội dung | Ai |
 |---|---|---|
-| T0 | Khoa duyệt mục này và các câu 22.8 | Khoa |
+| T0 | Khoa duyệt mục này và các câu 22.8 | Khoa (xong 2026-12-10) |
 | T1 | Code (giao diện sàn, `FakeExchange`, bộ thi hành, đối soát, kho trạng thái, nhật ký, nối `killswitch`) ở file mới, cấu hình mẫu, test 22.5 | Gemini viết, Claude xem lại |
 | T2 | Chạy `dry-run` trên máy của Khoa, đối chiếu trọng số với Forward | Khoa chạy |
 | T3 | Khoa tạo khóa Testnet, đặt ngoài repo, bật chế độ `testnet` | Khoa |
@@ -1046,11 +1046,13 @@ Qua T-A và T-B chỉ nói rằng ống nước đáng tin, **không** nói chi�
 |---|---|---|
 | 1 | Testnet chỉ kiểm ống nước, không phải bằng chứng lợi nhuận | Có |
 | 2 | Chiến lược chạy Testnet | `donchian_v21` (kèm diễn tập); không có nghĩa là được chọn cho v6 |
-| 3 | Kênh thông báo (email, Telegram, ...) | Khoa chọn |
+| 3 | Kênh thông báo (email, Telegram, ...) | Khoa chọn: **Telegram** |
 | 4 | Chạy ở đâu | Laptop như Forward cho `dry-run` và Testnet (laptop ngủ thì lỡ vòng, bot coi là dữ liệu cũ và bỏ qua vòng, không chốt); cân nhắc máy luôn bật có IP cố định trước v6 |
 | 5 | Tầng 2 (lỗ ngày) | Chặn mở vị thế mới và báo, **không bán** (R5: bán hết làm xấu đi); hiệu chỉnh lại ngưỡng trên cùng cách đo với bot |
-| 6 | Mức sàn tầng 3 | Chốt khi tới v6, theo số tiền chấp nhận mất; `doc/r5_report.md` mục 4.2 |
-| 7 | Giới hạn cứng giá trị mỗi lệnh và mỗi ngày | Khoa chọn; mặc định bằng ngân sách của một đồng |
+| 6 | Mức sàn tầng 3 | Chốt khi tới v6, theo số tiền chấp nhận mất; `doc/r5_report.md` mục 4.2. Trong `dry-run` và Testnet dùng sàn 60% vốn |
+| 7 | Giới hạn cứng giá trị mỗi lệnh và mỗi ngày | Mỗi lệnh tối đa bằng ngân sách của một đồng; mỗi ngày tối đa bằng tổng vốn |
 | 8 | Loại lệnh ở v5 | `MARKET` (đơn giản); lệnh giới hạn để dành cho v6 nếu đo thấy trượt giá đáng kể |
 | 9 | Các số ở cổng 22.6 (14 ngày, 60 ngày, 60 giây) và ngưỡng bỏ qua vòng liên tục ở 22.3 điều 6 (24 giờ) | Giữ như đề xuất, sửa được trước T0 |
 | 10 | Code do Gemini viết, Claude xem lại | Có |
+
+**Đã duyệt (2026-12-10):** Khoa chọn mặc định ở các câu 1, 2, 4, 5, 6, 8, 9, 10; câu 3 chọn Telegram; câu 6 thêm: dùng sàn 60% trong `dry-run` và Testnet; câu 7 chốt mỗi lệnh tối đa bằng ngân sách một đồng, mỗi ngày tối đa bằng tổng vốn.

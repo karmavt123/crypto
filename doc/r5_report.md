@@ -1,6 +1,6 @@
 # Báo cáo R5 (SPEC 19.5): ngưỡng cầu dao và mô phỏng cầu dao (2026-12-09)
 
-> Phạm vi: chẩn đoán trên Train + Validation (đã bị nhìn, mục 8.1.1), **không phải bằng chứng** và **không dùng để chọn chiến lược** (luật dừng 17.2). Holdout không chạy. Không sửa file đóng băng 18.9. Chưa commit.
+> Phạm vi: chẩn đoán trên Train + Validation (đã bị nhìn, mục 8.1.1), **không phải bằng chứng** và **không dùng để chọn chiến lược** (luật dừng 17.2). Holdout không chạy. Không sửa file đóng băng 18.9. Đã commit (`769b502`).
 > Ứng viên: `donchian_v21` và `sma_v21` (hai chiến lược đang chạy Forward). Chiến lược chạy ở v5 chưa được chọn, nên bảng dưới đây tính cho cả hai; khi v5 chọn xong thì chạy lại đúng một lệnh (mục 7).
 
 ## 1. Kết luận ngắn
@@ -71,7 +71,7 @@ Về dòng "Tầng 1b + tầng 2" của `donchian_v21`: chỉ có **một** cử
 
 ## 5. Điều rút ra và các quyết định cho Khoa
 
-Mình đề xuất, Khoa chốt (đây là R5 "Claude tính, Khoa chốt số"):
+Mình đề xuất, Khoa chốt (đây là R5 "Claude tính, Khoa chốt số"). **Khoa duyệt 2026-12-10:** câu 1, 2, 3 và 5 theo đề xuất; câu 4 (mức sàn) chốt ở v6, trong `dry-run` và Testnet dùng sàn 60% (SPEC 22.8 câu 6).
 
 | # | Quyết định | Đề xuất | Cơ sở |
 |---|---|---|---|
