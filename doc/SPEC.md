@@ -796,6 +796,8 @@ Chi tiết từng mức (tiêu chí, N, bước làm) viết khi tới lúc làm
 
 ## 21. Thiết kế v4: nến 15 phút để đo và khớp lệnh, tín hiệu xu hướng nhiều cửa sổ (đề xuất 2026-12-09, **đã duyệt 2026-12-09** theo các mặc định ở 21.9)
 
+> **Trạng thái (2026-12-09): B0–B3 xong**, kết quả ở `doc/v4_report.md`. Không cấu hình nào qua 21.6: `E0` và `E1` trượt q2 (Sharpe ngày Validation 0.50 và 0.54, thấp hơn `donchian_v21` 0.66), và `E1` trượt phán quyết so với `E0` (MDD chỉ giảm −0.4% trên Train và 11% trên Validation). Không chỉnh lại theo 17.2; **B4, B5a, B5 không làm**. N toàn dự án là 150. Kết quả đo khớp lệnh (21.5) giữ lại cho v5.
+
 ### 21.1 Vì sao đổi hướng so với mục 16
 
 Mục 16 viết rằng v4 là "nến 15 phút với chiến lược thiết kế riêng cho khung ngắn". Tổng quan tài liệu (`reports/Rủi ro và lướt sóng crypto.md`) và kết quả của dự án đều chỉ theo hướng ngược lại:
@@ -922,8 +924,6 @@ Qua 21.6 vẫn **không phải bằng chứng**: chỉ có nghĩa là đủ đi�
 
 ### 21.8 Các bước làm
 
-| Bước | Nội dung | Ai |
-|---|---|---|
 Mã bước dùng chữ **B** (bước của v4), như M (v3), F (Forward), R (mục 19), để không lẫn với tên phiên bản v1, v2, ...
 
 | Bước | Nội dung | Ai |
