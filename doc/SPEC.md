@@ -800,10 +800,10 @@ Chi tiết từng mức (tiêu chí, N, bước làm) viết khi tới lúc làm
 
 Mục 16 viết rằng v4 là "nến 15 phút với chiến lược thiết kế riêng cho khung ngắn". Tổng quan tài liệu (`reports/Rủi ro và lướt sóng crypto.md`) và kết quả của dự án đều chỉ theo hướng ngược lại:
 
-- **Chưa có bằng chứng ngoài mẫu sau phí nào cho chiến lược trong ngày trên 5 đồng này.** Mọi nghiên cứu có tính phí đều thấy lợi thế biến mất (Jaquart et al. 2021) hoặc thua buy & hold (Mroziewicz & Ślepaczuk 2026). Cohen (2023) thấy nến 60–120 phút tốt hơn 5–15 phút.
+- **Chưa có bằng chứng ngoài mẫu sau phí nào cho chiến lược trong ngày trên 5 đồng này.** Các nghiên cứu có tính phí đã đọc đều thấy lợi thế biến mất sau phí (Jaquart et al. 2021, chỉ đọc tóm tắt) hoặc không thắng buy & hold về Sharpe (Mroziewicz & Ślepaczuk 2026: EMA long/short trên nến 60 phút, một lần chia ngoài mẫu). Cohen (2023) thấy nến 60–120 phút tốt hơn 5–15 phút, nhưng mình chỉ đọc tóm tắt và không rõ bài có tính phí hay không.
 - **Phí là bức tường.** Một vòng mua bán tốn khoảng 0.3%. Ở khung 15 phút, biên lợi nhuận mỗi lệnh thường nhỏ hơn mức này.
 - **Nến nhỏ hơn không thêm lệnh độc lập** (mục 16, lý do đổi số hiệu 2026-12-07).
-- Ý tưởng tín hiệu có cơ sở nhất là **ensemble Donchian nhiều cửa sổ, có định cỡ theo biến động** (Zarattini, Pagani & Barbon 2025; gần với CTREND của Fieberg et al. 2025). Cả hai đều giao dịch thưa.
+- Trong tài liệu đã đọc, ý tưởng **ít bị bác nhất** là ensemble Donchian nhiều cửa sổ có định cỡ theo biến động (Zarattini, Pagani & Barbon 2025), nhưng bằng chứng **yếu**: mình chỉ đọc tóm tắt; đây là preprint của nhóm tác giả có công ty bán chiến lược; kết quả là danh mục xoay vòng top 20 đồng, không phải 5 đồng long/flat; và không mô tả rõ phần ngoài mẫu. CTREND (Fieberg et al. 2025) là tín hiệu xu hướng theo mặt cắt giữa các đồng, chỉ cùng tinh thần "xu hướng, giao dịch thưa", không phải cùng phương pháp.
 
 Vì vậy v4 đề xuất dùng nến 15 phút cho hai việc **đo và khớp lệnh**, còn tín hiệu vẫn ở tần suất thấp:
 
@@ -817,8 +817,10 @@ Ràng buộc: tuân thủ 18.9 (không sửa hành vi của code đóng băng, k
 
 - Tải nến `15m` cho 5 đồng bằng hàm có sẵn `data.download_symbol(symbol, interval="15m")`. Gọi hàm cũ với tham số mới, không sửa code.
 - Dữ liệu có từ 2017-08-17 (BTC, ETH), 2017-11-06 (BNB), 2018-05-04 (XRP), 2020-08-11 (SOL). Mỗi cặp có 10–33 khoảng trống, dài nhất 33.8 giờ (2018-02-08).
-- Nến bị lấp giữ cờ `filled` như hiện tại. Khi tính biến động, lợi suất chạm nến bị lấp được coi là **thiếu**, không phải bằng 0. Không vào lệnh trên nến bị lấp: lệnh rơi vào nến bị lấp dời sang nến thật kế tiếp.
-- Kiểm tra trước khi dùng: giá đóng của nến 15 phút cuối mỗi giờ phải **bằng hệt** giá đóng nến 1 giờ; giá mở của nến 15 phút đầu mỗi giờ phải bằng giá mở nến 1 giờ (trừ các nến bị lấp). Lệch là dừng.
+- Nến bị lấp giữ cờ `filled` như hiện tại. Khi tính biến động, lợi suất chạm nến bị lấp được coi là **thiếu**, không phải bằng 0 (cách tính EWMA khi thiếu: xem 21.4). Không khớp lệnh trên nến bị lấp, áp dụng cho **cả lệnh vào lẫn lệnh ra**: lệnh rơi vào nến bị lấp dời sang nến thật kế tiếp (chi tiết cho `L15`, `L30` ở 21.5).
+- Kiểm tra trước khi dùng (`scripts/check_15m.py`), chỉ xét các giờ không có nến bị lấp: trên **toàn bộ** dữ liệu, giá đóng của nến 15 phút cuối mỗi giờ phải **bằng hệt** giá đóng nến 1 giờ và tổng khối lượng phải khớp; **từ 2018-01-01**, giá mở của nến 15 phút đầu giờ, giá cao nhất và thấp nhất cũng phải bằng hệt nến 1 giờ. Lệch là dừng.
+- *(Sửa 2026-12-09, sau khi chạy B1.)* Lần kiểm tra đầu thấy 51 giờ lệch giá mở, cao, thấp: BTC 7, ETH 20, BNB 24, **tất cả trong năm 2017** (BTC, ETH đến tháng 10, BNB đến tháng 11). Ở cả 51 giờ, giá mở nến 15 phút đầu giờ bằng giá đóng giờ trước, còn nến 1 giờ ghi giá mở khác: đây là cách gộp dữ liệu cũ của Binance, không phải lỗi tải. Giá đóng và khối lượng khớp ở mọi giờ; SOL, XRP khớp hoàn toàn. Các giờ này không ảnh hưởng v4: $\hat\sigma$ dùng giá đóng, `L0` dùng giá mở nến 1 giờ, `L15`/`L30` dùng nến 15 phút thứ hai và thứ ba trong giờ.
+- Số liệu B1 (tải 2026-12-09): khoảng trống BTC 33, ETH 33, BNB 32, SOL 10, XRP 26; dài nhất 33.5 giờ (2018-02-08) với BTC, ETH, BNB.
 - Kích thước khoảng 300 nghìn nến mỗi đồng. Chỉ cần cho biến động và giá khớp lệnh; engine vẫn chạy trên lưới 1 giờ.
 
 ### 21.3 Chia dữ liệu
@@ -827,7 +829,7 @@ Giữ nguyên mốc của 8.1.1: Train đến 2023-12-31, Validation 2024-01-01 
 
 - **v4 không chọn tham số trên dữ liệu.** Mọi tham số ở 21.4 chốt từ tài liệu, trước khi chạy. Vì vậy cả Train lẫn Validation đều chỉ là **chẩn đoán**. Train cũng đã bị nhìn ở v2 (cùng đường giá).
 - Ghi chú trung thực: định cỡ thích nghi ở 21.4 được thiết kế **sau** khi đã biết từ mục 19 rằng biến động Validation thấp hơn Train. Đây là thông tin từ Validation, nên kết quả Validation của cấu hình `E1` càng không phải bằng chứng.
-- **Holdout mềm** (chưa từng chạy ở khung giờ) chỉ chạy một lần, chỉ cho cấu hình qua 21.6, và chỉ khi Khoa quyết định (21.9).
+- **Holdout mềm** (chưa từng chạy ở khung giờ) chỉ chạy một lần cho mỗi cấu hình, chỉ cho cấu hình qua 21.6 (với `E1`: qua cả phán quyết `E1` so với `E0`), và chỉ khi Khoa quyết định (21.9). Chạy qua lệnh riêng có khóa (21.8, B4).
 
 ### 21.4 Tín hiệu và cấu hình (đăng ký trước, N = 2)
 
@@ -837,7 +839,7 @@ Giữ nguyên mốc của 8.1.1: Train đến 2023-12-31, Validation 2024-01-01 
 |---|---|---|---|---|---|---|
 | $n_k$ (ngày) | 10 | 20 | 40 | 80 | 160 | 320 |
 
-Các cửa sổ nhân đôi, phủ khoảng Zarattini et al. dùng (vài ngày đến khoảng một năm). Chọn từ tài liệu, không thử trên dữ liệu. Trọng số ensemble:
+Các cửa sổ nhân đôi là **lựa chọn của dự án**, không lấy từ bài báo (tóm tắt của Zarattini et al. không nêu cửa sổ). Chốt trước, không thử trên dữ liệu. Tín hiệu con chưa đủ lịch sử cho cửa sổ của nó thì **bằng 0** (đứng ngoài), như `donchian` hiện tại khi cửa sổ còn NaN. Hệ quả: cửa sổ 320 ngày cần 7680 nến giờ, nên trên SOL (có dữ liệu từ 2020-08) $e$ không thể bằng 1 cho tới khoảng giữa 2021; đoạn đầu đó thực chất là ensemble ít cửa sổ hơn. Trọng số ensemble:
 
 $$e_{c,t} = \frac{1}{K}\sum_{k=1}^{K} s_{k,c,t} \in \{0, \tfrac16, \dots, 1\}$$
 
@@ -851,7 +853,8 @@ $$e_{c,t} = \frac{1}{K}\sum_{k=1}^{K} s_{k,c,t} \in \{0, \tfrac16, \dots, 1\}$$
 Cho `E1`:
 
 - $\hat\sigma_t$ là độ lệch chuẩn EWMA của lợi suất **15 phút**, half-life 30 ngày (2880 nến 15 phút), năm hóa $\sqrt{4 \cdot 24 \cdot 365}$. Lấy giá trị tại nến 15 phút cuối của giờ $t$, nên chỉ dùng thông tin đến hết giờ $t$.
-- $\sigma^\ast_t$ là **trung vị của $\hat\sigma$ trong 365 ngày trước** $t$ (cửa sổ trượt, nhân quả). Cần ít nhất 180 ngày; trước đó hệ số là 1.
+- **Cách tính khi thiếu lợi suất** (nến bị lấp, 21.2): EWMA của bình phương lợi suất theo pandas `ewm(halflife=2880, adjust=False, ignore_na=True, min_periods=2880)`. Với `ignore_na=True`, chỗ thiếu bị bỏ qua như thể không tồn tại: trọng số chỉ giảm dần theo **số lợi suất có thật**, không theo thời gian trôi qua. Chọn cách này vì khoảng trống ngắn (dài nhất 33.8 giờ so với half-life 30 ngày), và nó giữ $\hat\sigma$ không đổi qua khoảng trống thay vì kéo nó về 0. Trong khoảng trống, $\hat\sigma$ giữ giá trị cuối cùng có được. `min_periods` đếm số lợi suất có thật.
+- $\sigma^\ast_t$ là **trung vị của $\hat\sigma$ trong 365 ngày trước** $t$ (cửa sổ trượt, nhân quả). Cần ít nhất 180 ngày giá trị $\hat\sigma$ **hợp lệ**, tức đếm sau 30 ngày khởi động riêng của EWMA; trước đó hệ số là 1.
 - Đây là bài học trực tiếp từ mục 19: $\sigma^\ast$ cố định lấy từ Train không bao giờ bật khi thị trường dịu đi. Với $\sigma^\ast_t$ trượt, lớp phủ bật khoảng một nửa thời gian **ở mọi giai đoạn**.
 
 Cả hai cấu hình:
@@ -877,6 +880,7 @@ Hiện nay quyết định ở giá đóng của giờ $t$ và khớp ở **giá
 | `L15` | Giá mở của nến 15 phút thứ hai trong giờ $t+1$ (trễ 15 phút) |
 | `L30` | Giá mở của nến 15 phút thứ ba (trễ 30 phút) |
 
+- **Nến mục tiêu bị lấp** (áp dụng cho cả lệnh vào lẫn lệnh ra): `L15`/`L30` dùng giá mở của nến 15 phút **thật đầu tiên không bị lấp**, tính từ vị trí mục tiêu trong giờ $t+1$. Nếu từ vị trí đó đến hết giờ $t+1$ đều bị lấp, lệnh khớp ở nến thật đầu tiên sau đó, như `L0`.
 - Chạy cho `donchian_v21`, `sma_v21` (đóng băng), `E0` và `E1`, trên Train và Validation, ở phí 1× và 2×.
 - Báo thay đổi của lợi nhuận, Sharpe và MDD so với `L0`. Báo thêm **trượt giá ngầm** trung bình mỗi lệnh, tức $|$giá khớp `L15` − giá mở giờ$| /$ giá mở giờ, tách riêng lệnh mua và lệnh bán. Con số này cho biết mức trượt giá 0.05% mỗi chiều đang giả định có đủ hay không.
 - Đây là kiểm tra độ bền, không dùng để chọn cấu hình.
@@ -891,7 +895,10 @@ Một cấu hình `E0` hoặc `E1` phải qua **tất cả** các điều kiện
 - **q4.** Độ bền khớp lệnh: với `L15`, vẫn qua h1 và h3.
 - **q5.** Số lần giao dịch (kể cả cân lại) không quá 60 mỗi đồng mỗi năm, như m5.
 
+**Phán quyết riêng cho `E1`: lớp định cỡ có tác dụng không.** `E1` sinh ra để giảm rủi ro, nên ngoài q1 đến q5 còn so `E1` với `E0` theo mẫu 19.4, trên **cả Train và Validation**: MDD giảm ít nhất 20% tương đối, Sharpe ngày giảm không quá 0.1, và lợi nhuận dương ở phí 2×. Nếu `E1` không đạt phán quyết này thì **chỉ `E0`** được đi tiếp (Holdout mềm, Forward), kể cả khi `E1` qua q1 đến q5. Phán quyết này không đổi N.
+
 Báo cáo thêm (không phải tiêu chí):
+- số lệnh tách hai loại: **do mục tiêu đổi** (tín hiệu con bật tắt, hoặc $\sigma^\ast_t/\hat\sigma_t$ đổi) và **do trôi tỉ trọng** (dải 0.1 đo trên tỉ trọng thực `qty × giá / equity`, nên giá biến động cũng làm cân lại dù mục tiêu không đổi; vì vậy `E0` vẫn có lệnh do giá). q5 đếm cả hai loại; tách ra để biết phí đến từ đâu;
 - so với buy & hold cùng biến động;
 - MDD, CVaR, MDD 1 năm bootstrap;
 - vòng quay, tỉ trọng trung bình, thời gian có vị thế;
@@ -906,20 +913,28 @@ Qua 21.6 vẫn **không phải bằng chứng**: chỉ có nghĩa là đủ đi�
 - **Khớp dữ liệu:** giá đóng nến 15 phút cuối giờ bằng giá đóng nến 1 giờ, giá mở nến 15 phút đầu giờ bằng giá mở nến 1 giờ (21.2), trên dữ liệu thật.
 - **Không look-ahead:** cắt cụt dữ liệu sau $t$ thì $e_t$, $\hat\sigma_t$, $\sigma^\ast_t$ và $w_t$ không đổi. Kiểm ở nhiều điểm cắt, gồm ranh giới giờ (nến 15 phút thứ 1 và thứ 4 của một giờ).
 - **Ensemble:** với $K = 1$, kết quả **bằng hệt** `donchian` đơn qua `engine.run`. Trọng số chỉ nhận các giá trị $j/6$.
-- **Nến bị lấp:** lợi suất chạm nến bị lấp không vào $\hat\sigma$; lệnh không khớp trên nến bị lấp.
-- **`L0`** cho kết quả bằng hệt cách chạy hiện tại; `L15` và `L30` lấy đúng giá mở nến 15 phút (kiểm tay trên dữ liệu nhỏ).
+- **Khởi động:** tín hiệu con chưa đủ lịch sử bằng 0; $\sigma^\ast_t$ cho hệ số 1 khi chưa có đủ 180 ngày $\hat\sigma$ hợp lệ (21.4).
+- **Nến bị lấp:** lợi suất chạm nến bị lấp không vào $\hat\sigma$; trên một chuỗi nhỏ có chỗ thiếu, $\hat\sigma$ bằng đúng giá trị tính tay theo cách ở 21.4 (`ignore_na=True`). Lệnh vào và lệnh ra đều không khớp trên nến bị lấp.
+- **`L0`** cho kết quả bằng hệt cách chạy hiện tại; `L15` và `L30` lấy đúng giá mở nến 15 phút, kể cả khi nến mục tiêu bị lấp (21.5) (kiểm tay trên dữ liệu nhỏ).
+- **Rào dữ liệu:** `v4-backtest` từ chối `--split holdout` và `--split test` (argparse và `ValueError`, như `risk-backtest`).
+- **Khóa Holdout:** lệnh chạy Holdout của v4 (21.8, B4) từ chối chạy lần hai cho cùng cấu hình.
 - Toàn bộ test cũ qua, `scripts/forward_check.py` vẫn khớp, `git diff` không đụng file đóng băng.
 
 ### 21.8 Các bước làm
 
 | Bước | Nội dung | Ai |
 |---|---|---|
-| V0 | Khoa duyệt mục này và các câu 21.9 | Khoa |
-| V1 | Tải nến 15 phút, chạy kiểm tra 21.2, báo số khoảng trống từng đồng | Claude |
-| V2 | Code ở file mới (`v4.py`: ensemble, $\hat\sigma$ 15 phút, $\sigma^\ast_t$ trượt, mảng giá khớp `L*`; thêm lệnh `v4-backtest` vào `cli.py` bằng hàm mới), config `configs/v4.yaml`, test 21.7 | Gemini viết, Claude xem lại |
-| V3 | Commit config đăng ký trước, rồi chạy Train và Validation, viết `doc/v4_report.md` | Claude |
-| V4 | Nếu có cấu hình qua 21.6 và Khoa đồng ý: chạy Holdout mềm một lần (cổng h1 đến h4) | Khoa quyết, Claude chạy |
-| V5 | Nếu vẫn qua: registry Forward thứ hai (`configs/forward_registry_v4.yaml`, thư mục `data/forward_v4/`, đồng hồ $T_0$ riêng), chạy cùng tác vụ mỗi giờ. Registry hiện tại không bị đụng tới | Khoa bắt đầu đồng hồ |
+Mã bước dùng chữ **B** (bước của v4), như M (v3), F (Forward), R (mục 19), để không lẫn với tên phiên bản v1, v2, ...
+
+| Bước | Nội dung | Ai |
+|---|---|---|
+| B0 | Khoa duyệt mục này và các câu 21.9 | Khoa |
+| B1 | Tải nến 15 phút, chạy kiểm tra 21.2, báo số khoảng trống từng đồng | Claude |
+| B2 | Code ở file mới (`v4.py`: ensemble, $\hat\sigma$ 15 phút, $\sigma^\ast_t$ trượt, mảng giá khớp `L*`; thêm lệnh `v4-backtest` vào `cli.py` bằng hàm mới, chỉ nhận `train` và `validation`), config `configs/v4.yaml`, test 21.7 | Gemini viết, Claude xem lại |
+| B3 | Commit config đăng ký trước, rồi chạy Train và Validation, viết `doc/v4_report.md` | Claude |
+| B4 | Nếu có cấu hình qua 21.6 và Khoa đồng ý: chạy Holdout mềm **qua một lệnh riêng có khóa** (`runs/holdout_lock.json`). Khóa theo tên cấu hình kèm khung `1h+15m`, và băm lát dữ liệu Holdout của **cả nến 1h lẫn nến 15 phút** theo từng đồng (như commit `4c2b1f7`). Mỗi cấu hình chỉ chạy **một lần**; `E0` và `E1` là hai cấu hình. Cổng h1 đến h4 | Khoa quyết, Claude chạy |
+| B5a | Viết `forward_v4.py` ở **file mới**: dùng lại hàm của `forward.py` bằng import, không sửa nó (`forward.py` chỉ chạy một khung giờ và vị thế 0/1 qua `engine.run`, còn v4 cần trọng số từng phần và nến 15 phút). Nến lưu ở `data/forward_v4/`. Test: (a) mô phỏng Forward trên một đoạn lịch sử cắt tại thời điểm $T$ cho kết quả **bằng hệt** `v4-backtest` trên cùng đoạn; (b) không look-ahead; (c) `scripts/forward_check.py` và toàn bộ test Forward vẫn qua; (d) `git diff` không đụng file đóng băng | Gemini viết, Claude xem lại |
+| B5 | Nếu vẫn qua Holdout mềm: registry Forward thứ hai (`configs/forward_registry_v4.yaml`, thư mục `data/forward_v4/`, đồng hồ $T_0$ riêng), chạy bằng `forward_v4.py` (B5a) trong cùng tác vụ mỗi giờ. Registry hiện tại không bị đụng tới | Khoa bắt đầu đồng hồ |
 
 Nếu không cấu hình nào qua 21.6 thì v4 kết thúc bằng báo cáo "chưa có bằng chứng", vẫn giữ kết quả đo khớp lệnh (21.5) cho v5.
 

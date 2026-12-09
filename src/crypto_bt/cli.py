@@ -2141,6 +2141,95 @@ def _cmd_risk_killswitch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_v4_backtest(args: argparse.Namespace) -> int:
+    from crypto_bt import v4
+
+    try:
+        v4_cfg = v4.load_v4_config(args.config)
+        base_cfg = v4.load_base_config(v4_cfg, v4_config_path=args.config)
+        if args.split == "both":
+            interval_1h = str(base_cfg["market"].get("interval", "1h"))
+            interval_15m = str(v4_cfg["sigma"]["interval"])
+            loaded_1h = v4._load_interval_symbols(base_cfg, interval_1h)
+            loaded_15m = v4._load_interval_symbols(base_cfg, interval_15m)
+            train_res = v4.evaluate(
+                v4_cfg,
+                base_cfg,
+                "train",
+                loaded_1h=loaded_1h,
+                loaded_15m=loaded_15m,
+                v4_config_path=args.config,
+            )
+            val_res = v4.evaluate(
+                v4_cfg,
+                base_cfg,
+                "validation",
+                loaded_1h=loaded_1h,
+                loaded_15m=loaded_15m,
+                v4_config_path=args.config,
+            )
+            verd = v4.verdict(train_res, val_res)
+            payload: dict[str, object] = {
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "split": "both",
+                "base_config_path": str(v4_cfg["base_config"]),
+                "v4_config_path": str(args.config),
+                "train": train_res,
+                "validation": val_res,
+                "verdict": verd,
+            }
+        else:
+            payload = v4.evaluate(
+                v4_cfg,
+                base_cfg,
+                args.split,
+                v4_config_path=args.config,
+            )
+
+        runs_dir = _resolve_runs_dir()
+        now_utc = datetime.now(timezone.utc)
+        ts_slug = now_utc.strftime("%Y%m%dT%H%M%SZ")
+        out_dir = report.create_unique_dir(runs_dir / f"{ts_slug}_v4_{args.split}")
+        (out_dir / "v4.md").write_text(v4.render_markdown(payload), encoding="utf-8")
+        with open(out_dir / "v4.json", "w", encoding="utf-8") as f:
+            json.dump(validation.sanitize_json(payload), f, indent=2, allow_nan=False)
+    except (RuntimeError, ValueError, FileNotFoundError, OSError, yaml.YAMLError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(out_dir)
+    return 0
+
+
+def _cmd_v4_holdout(args: argparse.Namespace) -> int:
+    from crypto_bt import v4
+
+    if not getattr(args, "i_know_holdout_runs_once", False):
+        print(
+            "Error: v4-holdout requires --i-know-holdout-runs-once "
+            "(soft holdout runs once per config, SPEC 21.8 B4).",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        v4_cfg = v4.load_v4_config(args.config)
+        base_cfg = v4.load_base_config(v4_cfg, v4_config_path=args.config)
+        runs_dir = _resolve_runs_dir()
+        result = v4.holdout_run(
+            v4_cfg,
+            base_cfg,
+            args.config_id,
+            runs_dir=runs_dir,
+            v4_config_path=args.config,
+            allow_dirty=bool(getattr(args, "allow_dirty", False)),
+        )
+    except (RuntimeError, ValueError, FileNotFoundError, OSError, yaml.YAMLError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(result["output_dir"])
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crypto_bt", description="Crypto strategy backtester")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2352,6 +2441,52 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to risk overlays YAML config file",
     )
     p_rks.set_defaults(func=_cmd_risk_killswitch)
+
+    p_v4bt = subparsers.add_parser(
+        "v4-backtest",
+        help="Evaluate v4 Donchian ensemble, 15m vol overlay, and latency diagnostics (SPEC 21)",
+    )
+    p_v4bt.add_argument(
+        "--split",
+        default="both",
+        choices=["train", "validation", "both"],
+        help="Data split to evaluate (default: both; holdout/test never allowed)",
+    )
+    p_v4bt.add_argument(
+        "--config",
+        default="configs/v4.yaml",
+        help="Path to v4 YAML config file",
+    )
+    p_v4bt.set_defaults(func=_cmd_v4_backtest)
+
+    p_v4ho = subparsers.add_parser(
+        "v4-holdout",
+        help="Run one-shot soft holdout gate (h1-h4) for v4 E0 or E1 (SPEC 21.8 B4)",
+    )
+    p_v4ho.add_argument(
+        "--config-id",
+        required=True,
+        choices=["E0", "E1"],
+        help="v4 config ID to evaluate on holdout (E0 or E1)",
+    )
+    p_v4ho.add_argument(
+        "--config",
+        default="configs/v4.yaml",
+        help="Path to v4 YAML config file",
+    )
+    p_v4ho.add_argument(
+        "--i-know-holdout-runs-once",
+        action="store_true",
+        default=False,
+        help="Required acknowledgement to run one-shot soft holdout (SPEC 21.8 B4)",
+    )
+    p_v4ho.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        default=False,
+        help="Allow running v4-holdout with uncommitted changes or unknown git status (tests only)",
+    )
+    p_v4ho.set_defaults(func=_cmd_v4_holdout)
 
     return parser
 

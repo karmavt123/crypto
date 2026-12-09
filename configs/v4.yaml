@@ -1,0 +1,26 @@
+# SPEC section 21 (v4) pre-registration: 15m volatility measurement and execution latency diagnostics,
+# plus multi-window Donchian ensemble E0/E1 (N_v4 = 2, N_project = 150).
+base_config: configs/v2_1h.yaml
+ensemble:
+  windows_days: [10, 20, 40, 80, 160, 320]
+  exit_ratio: 0.5
+band: 0.1
+sigma:
+  interval: 15m
+  half_life_bars: 2880
+  star_window_days: 365
+  star_min_valid_days: 180
+configs: [E0, E1]
+latency: [L0, L15, L30]
+baselines:
+  - {id: donchian_v21, strategy: donchian, params: {n_entry: 720, n_exit: 336, band: 0.0}}
+  - {id: sma_v21, strategy: sma_cross, params: {fast: 24, slow: 1200, band: 0.01}}
+criteria:
+  max_trades_per_coin_year: 60
+  e1_vs_e0:
+    mdd_rel_reduction_min: 0.20
+    sharpe_drop_max: 0.10
+    cost_mult_positive: 2
+n_trials:
+  v4: 2
+  project: 150

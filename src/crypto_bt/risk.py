@@ -501,6 +501,7 @@ def _run_from_split_weights(
     *,
     band: float,
     cost_mult: float = 1.0,
+    exec_open: dict[str, pd.Series] | None = None,
 ) -> dict[str, Any]:
     if not _is_finite_number(cost_mult) or float(cost_mult) < 0.0:
         raise ValueError(f"cost_mult must be finite and non-negative, got {cost_mult!r}")
@@ -525,8 +526,18 @@ def _run_from_split_weights(
         split_df = item["split_df"]
         w_slice = split_weights[sym]
 
+        if exec_open is not None and sym in exec_open:
+            eo_s = exec_open[sym]
+            open_arr = (
+                eo_s.to_numpy()
+                if eo_s.index.equals(split_df.index)
+                else eo_s.reindex(split_df.index).to_numpy()
+            )
+        else:
+            open_arr = split_df["open"].to_numpy()
+
         eq_arr, raw_trades, hw_arr = engine_frac.run_weights(
-            split_df["open"].to_numpy(),
+            open_arr,
             split_df["close"].to_numpy(),
             w_slice.to_numpy(),
             fee=fee_val,
