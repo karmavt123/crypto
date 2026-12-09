@@ -1,6 +1,7 @@
 # PAPERS — 10 paper liên quan, đánh giá và nhận xét
 
 > Ngày: 2026-12-05 · Đi kèm `SPEC.md` và `PROJECT.md`
+> **Bổ sung 2026-12-09:** quản lý rủi ro (volatility targeting, cắt lỗ, cầu dao, định cỡ vị thế), chiến lược trong ngày và chi phí Binance ở `reports/Rủi ro và lướt sóng crypto.md` (ghi chú nguồn ở `research_notes/Rủi ro và lướt sóng crypto/`).
 > Chọn theo tiêu chí: gần hiện tại, liên quan trực tiếp đến backtest chiến lược crypto, chi phí, overfitting, nến nhỏ, ML và bot LLM.
 > Tóm tắt viết lại bằng lời của mình, số liệu lấy từ bài. **Xem mục "Giới hạn cách mình đọc" ở cuối trước khi trích dẫn lại bất kỳ con số nào.**
 

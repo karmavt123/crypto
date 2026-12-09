@@ -599,3 +599,139 @@ Giống `newslog`: Task Scheduler gọi `python -m crypto_bt forward-update` m�
 | 3 | Chạy trên laptop bằng Task Scheduler mỗi giờ | Có |
 | 4 | Báo cáo định kỳ mỗi tháng | Có |
 | 5 | Chạy Holdout một lần cho `donchian_v21` để nó đủ điều kiện vào Forward chính thức | **Không** (xem báo cáo v2.1); giữ nhãn "thông tin" |
+
+### 18.9 Đóng băng code trong thời gian chạy Forward (thêm 2026-12-09, sau khi bắt đầu đồng hồ)
+
+Mỗi giờ `forward-update` tính lại tín hiệu từ chuỗi nến bằng **code hiện tại của repo**, và `forward-report` mô phỏng lại toàn bộ từ $T_0$. Vì vậy sửa code mà các chiến lược đã đăng ký dùng sẽ âm thầm đổi kết quả Forward, kể cả kết quả của những ngày đã qua.
+
+- **Không đổi hành vi** của: `strategies/` (`buy_hold`, `donchian`, `sma_cross`, `rsi_mr`, `ml_walkforward`), `ml.py`, `engine.py`, `portfolio.py`, `metrics.py`, `timeframe.py`, `forward.py`, và phần xử lý nến trong `data.py` (`normalize_klines`, `fill_gaps`, `validate`, `load`), cho đến khi Forward kết thúc (sớm nhất 92 ngày sau $T_0$ = 2026-12-07 22:00 UTC).
+- Việc mới (quản lý rủi ro, v4) viết ở **file hoặc hàm mới**. Được thêm hàm mới vào các file trên nếu hàm cũ giữ nguyên hành vi.
+- Sửa lỗi thật trong các file trên vẫn được phép, nhưng phải ghi vào `doc/forward_log.md`: commit, lý do, và kết quả `python scripts/forward_check.py` trước và sau khi sửa (tín hiệu ghi trong `signals.jsonl` phải khớp với code mới, hoặc ghi rõ chỗ lệch).
+- Đổi phiên bản thư viện (`scikit-learn`, `numpy`, `pandas`) cũng làm đổi kết quả `ml_v3` (cache ML có dấu vân tay theo phiên bản). Không nâng cấp thư viện trong thời gian này.
+- Trước mỗi báo cáo tháng (F4), chạy `scripts/forward_check.py`; báo cáo ghi commit của lần chạy.
+
+## 19. Quản lý rủi ro: cầu dao cho v5 và lớp phủ rủi ro đăng ký trước (đề xuất 2026-12-09, **đã duyệt 2026-12-09** theo các mặc định ở 19.6)
+
+### 19.1 Tài liệu nói gì và mục tiêu
+
+Tổng hợp tài liệu ở `reports/Rủi ro và lướt sóng crypto.md` (ghi chú nguồn ở `research_notes/Rủi ro và lướt sóng crypto/`). Ba điều quyết định thiết kế:
+
+1. **Quản lý rủi ro đổi lợi nhuận lấy drawdown, không tạo ra lợi thế.** Volatility targeting chắc chắn chỉ ở chỗ cắt đuôi và giảm drawdown (Harvey et al. 2018, đọc toàn văn); chạy thời gian thực thì thua bản gốc ở 72/103 chiến lược cổ phiếu (Cederburg et al. 2020, đọc toàn văn), trừ momentum (9/9 cải thiện). Trên crypto, bài bình duyệt duy nhất thấy vol-scaling **không giảm rủi ro đuôi** (Grobys et al. 2025, chỉ đọc tóm tắt), và cơ chế giúp nó chạy trên cổ phiếu (biến động tăng khi giá giảm) yếu hoặc đảo ngược ở BTC.
+2. **Cắt lỗ chỉ có ích khi lợi suất của chính chiến lược có quán tính** (Kaminski & Lo 2014, chỉ đọc tóm tắt). Chưa có nghiên cứu nghiêm túc nào về cắt lỗ trên spot long/flat coin lớn có tính phí.
+3. **Ngưỡng cầu dao phải lấy từ bootstrap lợi suất của chính chiến lược**, không từ drawdown của một đường backtest, và công thức phân phối chuẩn của Bailey & López de Prado (2015) chỉ là cận dưới.
+
+Vì vậy mục này có hai phần, và **không** phần nào được dùng để chọn chiến lược thắng theo Sharpe:
+
+- **Phần A:** đặt ngưỡng cầu dao cho v5 (`PROJECT.md` mục 5) bằng số liệu.
+- **Phần B:** đo cái giá của việc giảm drawdown bằng một số ít lớp phủ rủi ro **đăng ký trước**, áp lên tín hiệu đã khóa của v2.1.
+
+Ràng buộc: không sửa code đang đóng băng cho Forward (mục 18.9). Code mới nằm ở file mới.
+
+### 19.2 Số liệu đã đo (Train và Validation của v2; không dùng Holdout)
+
+Chạy bằng `scripts/drawdown_calibration.py` (chỉ đọc; bootstrap dừng Politis–Romano, khối trung bình 20 ngày, 2000 lần, seed 42), danh mục 5 đồng, phí và trượt giá 1×. MDD = sụt tối đa từ đỉnh.
+
+| Chiến lược | Tập | Sharpe | MDD thực | MDD 1 năm bootstrap (trung vị / 95% / 99%) | Ngày tệ nhất | Số ngày lỗ trên 5% mỗi năm | Tự tương quan lợi suất tuần (bậc 1) |
+|---|---|---:|---:|---|---:|---:|---:|
+| `bh` | Train | 1.16 | −78% | −55% / −79% / −87% | −41% | 31 | 0.15 |
+| `bh` | Validation | 0.42 | −61% | −44% / −69% / −76% | −16% | 15 | 0.13 |
+| `donchian_v21` | Train | 1.56 | −55% | −28% / −45% / −53% | −21% | 8.3 | 0.12 |
+| `donchian_v21` | Validation | 0.66 | −34% | −26% / −43% / −49% | −10% | 3.2 | 0.37 |
+| `sma_v21` | Train | 1.61 | −51% | −29% / −45% / −54% | −15% | 9.4 | 0.16 |
+| `sma_v21` | Validation | 0.48 | −40% | −30% / −50% / −56% | −10% | 4.8 | 0.28 |
+| `rsi_v21` | Train | 0.42 | −39% | −11% / −24% / −30% | −17% | 0.9 | 0.02 |
+| `rsi_v21` | Validation | 0.62 | −8% | −7% / −14% / −17% | −5% | 0.4 | −0.07 |
+
+Đọc bảng:
+
+- **Công thức chuẩn quá dễ dãi với crypto.** Với `donchian_v21` trên Train, $(Z_{95}\sigma)^2/(4\mu)$ cho 22%, trong khi MDD thực là 55% và phân vị 95% bootstrap 1 năm là 45%. Đuôi dày và biến động cụm làm công thức chuẩn đánh giá thấp. Ngưỡng phải lấy từ bootstrap.
+- **Ngưỡng 25% của `PROJECT.md` (tầng 1) chạm vào khoảng một nửa số năm** với hai luật xu hướng (trung vị MDD 1 năm 26–30%), tức là mức bình thường chứ không phải dấu hiệu hỏng.
+- **Ngưỡng 40% (tầng 3)** nằm dưới phân vị 95% (43–50%): ngay cả khi chiến lược chạy đúng như backtest, mỗi năm có **hơn 5%** khả năng chạm ngưỡng.
+- **Giới hạn lỗ ngày 5% (tầng 2)** sẽ bắn 3–9 lần mỗi năm với luật xu hướng.
+- **Lợi suất tuần của hai luật xu hướng tự tương quan dương** (0.12–0.37; sai số chuẩn khoảng 0.055 trên Train và 0.09 trên Validation), còn `rsi_v21` thì không. Theo Kaminski & Lo, đây là điều kiện cần để cắt lỗ có thể có ích, nhưng một phần tương quan này đến từ việc vị thế bật tắt (chuỗi số 0), nên chỉ là chẩn đoán.
+- Tự tương quan theo ngày nhỏ và lẫn dấu (trong khoảng ±0.1, riêng `rsi_v21` khoảng −0.25).
+
+### 19.3 Phần A: ngưỡng cầu dao cho v5
+
+Giữ cấu trúc 5 tầng của `PROJECT.md` mục 5.2, đổi cách đặt số. Ngưỡng tính theo **chiến lược sẽ chạy ở v5** (chưa biết), nên dưới đây là quy tắc, kèm con số minh họa cho `donchian_v21`:
+
+| Tầng | Quy tắc đề xuất | Minh họa `donchian_v21` | Thay cho |
+|---|---|---|---|
+| 1. Cảnh báo | Sụt từ đỉnh vượt **trung vị** MDD 1 năm bootstrap: chỉ báo cho Khoa, **không** can thiệp | khoảng 27% | 25%, dừng mở vị thế mới |
+| 1b. Dừng mở vị thế mới | Sụt từ đỉnh vượt **phân vị 95%** MDD 1 năm bootstrap | khoảng 45% | (chưa có) |
+| 2. Lỗ ngày | Lỗ trong ngày vượt **phân vị 99.5%** của lỗ ngày lịch sử của chính chiến lược (khoảng 2 lần mỗi năm): dừng đến hết ngày UTC | tính khi chốt | 5% mỗi ngày |
+| 3. Ngắt cứng | Vốn còn dưới **mức sàn Khoa chọn theo số tiền chấp nhận mất** (giữ ý của Khoa); nếu sàn này chặt hơn phân vị 99% MDD 1 năm thì ghi rõ "có thể bắn khi chiến lược vẫn bình thường" | phân vị 99% khoảng 50–53% | lỗ 40% vốn gốc |
+| 4. Lỗi kỹ thuật | Không đổi | | |
+| 5. Biến động cực đoan | Không đổi (vẫn tùy chọn) | | |
+
+Quy tắc chung:
+
+- Bootstrap trên lợi suất ngày của **đúng cấu hình sẽ chạy**, gộp Train và Validation, với chi phí **2×** để tính cả trượt giá lúc sập. Thời hạn 1 năm. Ghi seed, số lần lặp và commit.
+- Công thức Bailey & López de Prado (MaxQL, TuW, ITuW với Sharpe đã co lại) **chỉ ghi vào báo cáo**, không dùng để ngắt. Với Sharpe 0.5 thì TuW ở mức 95% là khoảng 10.8 năm, nên nó không phân biệt được "hỏng" với "xui" trong vài tháng.
+- Khi mô phỏng cầu dao trong backtest, lệnh thoát khớp ở **giá mở nến kế tiếp cộng trượt giá mức căng thẳng** (10 bp phí cộng 20 bp trượt mỗi chiều), vì độ sâu sổ lệnh có thể biến mất khi sập (ngày 10/10/2025 lệnh mua đáng kể nằm cách giá giữa 4–10%).
+- Giữ nguyên các nguyên tắc ở `PROJECT.md` mục 5.3 (không tự bật lại, module riêng, có test).
+
+### 19.4 Phần B: lớp phủ rủi ro đăng ký trước
+
+**Tín hiệu gốc:** `donchian_v21` và `sma_v21` với tham số v2.1 đã khóa. Không chỉnh tham số tín hiệu. Không dùng `rsi_v21` (lợi suất không có quán tính, mức biến động đã thấp) và không dùng `ml_v3` (trượt m3).
+
+**Lớp phủ** (chốt trước, không chỉnh sau khi thấy kết quả). Khi tín hiệu là 1, trọng số mục tiêu cho từng đồng là $w_t = \min(1, \sigma^\ast / \hat\sigma_t)$; khi tín hiệu là 0 thì $w_t = 0$.
+
+| Mã | $\hat\sigma_t$ | Ghi chú |
+|---|---|---|
+| `VT` | Độ lệch chuẩn EWMA của lợi suất giờ, half-life 30 ngày (720 nến), năm hóa $\sqrt{24 \cdot 365}$ | Theo Harvey et al.: kết quả không nhạy với half-life |
+| `DVT` | Như `VT` nhưng chỉ tính phần lợi suất âm (downside semideviation) | Né vấn đề biến động tăng theo chiều lên của BTC |
+
+- $\sigma^\ast$ cho từng đồng = trung vị của $\hat\sigma_t$ trên **Train** của đồng đó (với `DVT` là trung vị của $\hat\sigma_t$ chiều giảm), tính một lần và ghi vào config trước khi chạy. Quy tắc này chỉ dùng dữ liệu Train và không nhìn kết quả chiến lược.
+- $\hat\sigma_t$ chỉ dùng dữ liệu đến hết nến $t$. Quyết định ở $t$, khớp ở giá mở $t+1$ (như mục 7).
+- **Dải không giao dịch:** chỉ cân lại khi $|w_{\text{mục tiêu}} - w_{\text{hiện tại}}| > 0.2$, cộng thêm lần vào và lần ra theo tín hiệu. Phí và trượt giá tính trên phần giá trị thay đổi.
+- **Không có đòn bẩy:** $w \le 1$, tiền thừa nằm ở USDT, không có lãi.
+- **Tổng N = 4** (2 tín hiệu × 2 lớp phủ). Cộng vào N toàn dự án cho DSR.
+
+**Cắt lỗ:** không đưa vào lưới mặc định. Bảng 19.2 cho thấy điều kiện cần (tự tương quan tuần dương) có thể có, nhưng tín hiệu gốc đã có luật thoát (`n_exit` 336 giờ, dải 1%). Nếu Khoa muốn thêm thì là một lớp phủ `TS` = trailing stop 3 × ATR ngày (14 ngày) trên giá đóng nến giờ, vào lại theo tín hiệu gốc. N thành 6.
+
+**Đánh giá:**
+
+- Chỉ số chính là các chỉ số **rủi ro**: MDD, lỗ 30 ngày tệ nhất, CVaR 5% theo ngày, và MDD 1 năm bootstrap. Chỉ số phụ: Sharpe so với tín hiệu gốc và so với buy & hold cùng biến động, chi phí 1×/2×/3×, vòng quay vị thế, thời gian có vị thế.
+- **"Đáng dùng làm lớp rủi ro"** nếu trên **cả Train lẫn Validation**: MDD giảm ít nhất 20% tương đối so với tín hiệu gốc, Sharpe giảm không quá 0.1, và lợi nhuận vẫn dương ở chi phí 2×. Không có tiêu chí "thắng".
+- Validation đã bị nhìn (mục 8.1.1), nên kết quả Phần B là **chẩn đoán, không phải bằng chứng**. Không chạy Holdout.
+- Theo luật dừng ở 17.2, ý tưởng mới chỉ được đánh giá thật trên dữ liệu Forward. Vì vậy có thêm tùy chọn: lớp phủ đạt yêu cầu được ghi vào một **registry Forward thứ hai** (`configs/forward_registry_risk.yaml`, thư mục `data/forward_risk/`, đồng hồ $T_0$ riêng, cùng lịch chạy mỗi giờ). Registry hiện tại không bị đụng tới.
+
+**Code (toàn bộ ở file mới):**
+
+- `engine_frac.py`: engine cho trọng số từ 0 đến 1.
+- `risk.py`: các lớp phủ `VT`, `DVT` (và `TS` nếu được duyệt), và hàm ngưỡng cầu dao cho Phần A.
+- Lệnh `risk-backtest` trong `cli.py`, viết thành hàm mới, không sửa hàm cũ.
+
+**Test bắt buộc:**
+
+- `engine_frac` cho kết quả **bằng hệt** `engine.run` khi trọng số chỉ là 0 hoặc 1.
+- Không look-ahead: $\hat\sigma_t$ trên dữ liệu bị cắt cụt bằng trên dữ liệu đầy đủ.
+- Dải không giao dịch đúng.
+- Phí tính đúng trên phần thay đổi.
+- Không có trọng số nào vượt 1.
+- Toàn bộ test Forward hiện có vẫn qua.
+- `scripts/forward_check.py` vẫn khớp sau khi thêm code.
+
+### 19.5 Các bước làm
+
+| Bước | Nội dung | Ai |
+|---|---|---|
+| R1 | Khoa duyệt 19.3, 19.4 và các quyết định 19.6 | Khoa |
+| R2 | `engine_frac.py`, `risk.py`, `risk-backtest`, test (19.4) | AI viết code, Claude xem lại |
+| R3 | Tính $\sigma^\ast$ trên Train, commit config, chạy Phần B trên Train và Validation, viết `doc/risk_report.md` | Claude |
+| R4 | Nếu Khoa đồng ý: registry Forward thứ hai và bắt đầu đồng hồ của nó | Khoa |
+| R5 | Bảng ngưỡng cầu dao cho chiến lược được chọn ở v5 (Phần A) | Claude tính, Khoa chốt số |
+
+### 19.6 Quyết định cần Khoa chốt
+
+Khoa đã chọn mặc định ở cả 6 câu (2026-12-09). Thêm: tiêu chí "đáng dùng" (MDD −20% tương đối, Sharpe −0.1 tối đa, lãi ở phí 2×) và tham số lớp phủ ($\sigma^\ast$ theo từng đồng, half-life 30 ngày, dải 0.2) giữ như 19.4; code Phần B do Gemini viết, Claude xem lại.
+
+| # | Câu hỏi | Mặc định đề xuất |
+|---|---|---|
+| 1 | Cách đặt ngưỡng cầu dao theo bootstrap như 19.3 (tầng 1 chỉ cảnh báo, thêm tầng 1b) | Có |
+| 2 | Mức sàn tầng 3 theo số tiền chấp nhận mất | Khoa tự chọn khi đến v5 |
+| 3 | Lưới Phần B: 2 tín hiệu × {`VT`, `DVT`}, N = 4 | Có |
+| 4 | Thêm trailing stop `TS` (N = 6) | **Không** |
+| 5 | Registry Forward thứ hai cho lớp phủ đạt yêu cầu | Có, nếu có lớp phủ đạt |
+| 6 | Làm Phần B trước v4, hay v4 trước | Phần B trước (nhỏ, dùng lại dữ liệu nến giờ) |
