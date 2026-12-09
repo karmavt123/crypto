@@ -1,0 +1,23 @@
+# SPEC 19 Part B pre-registration. sigma_target values are filled ONCE from Train by `risk-sigma-targets` and committed before any Validation run.
+base_config: configs/v2_1h.yaml
+half_life_bars: 720
+band: 0.2
+signals:
+  - {id: donchian_v21, strategy: donchian, params: {n_entry: 720, n_exit: 336, band: 0.0}}
+  - {id: sma_v21, strategy: sma_cross, params: {fast: 24, slow: 1200, band: 0.01}}
+overlays: [VT, DVT]
+criteria: {mdd_rel_reduction_min: 0.20, sharpe_drop_max: 0.10, cost_mult_positive: 2}
+# Filled 2026-12-09 from `python -m crypto_bt risk-sigma-targets` (Train median EWMA sigma, annualised).
+sigma_target:
+  VT:
+    BTCUSDT: 0.66552
+    ETHUSDT: 0.874616
+    BNBUSDT: 0.869035
+    SOLUSDT: 1.26941
+    XRPUSDT: 0.91492
+  DVT:
+    BTCUSDT: 0.468711
+    ETHUSDT: 0.623706
+    BNBUSDT: 0.616409
+    SOLUSDT: 0.861953
+    XRPUSDT: 0.635724

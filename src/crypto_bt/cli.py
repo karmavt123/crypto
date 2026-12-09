@@ -2074,6 +2074,73 @@ def _cmd_forward_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_risk_sigma_targets(args: argparse.Namespace) -> int:
+    from crypto_bt import risk
+
+    try:
+        risk_cfg = risk.load_risk_config(args.risk_config, require_targets=False)
+        base_cfg = risk.load_base_config(risk_cfg, risk_config_path=args.risk_config)
+        targets = risk.sigma_targets(base_cfg, risk_cfg["half_life_bars"])
+    except (RuntimeError, ValueError, FileNotFoundError, OSError, yaml.YAMLError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(risk.format_sigma_targets_yaml(targets))
+    return 0
+
+
+def _cmd_risk_backtest(args: argparse.Namespace) -> int:
+    from crypto_bt import risk
+
+    try:
+        risk_cfg = risk.load_risk_config(args.risk_config, require_targets=True)
+        base_cfg = risk.load_base_config(risk_cfg, risk_config_path=args.risk_config)
+        result = risk.evaluate(
+            risk_cfg,
+            base_cfg,
+            args.split,
+            risk_config_path=args.risk_config,
+        )
+        runs_dir = _resolve_runs_dir()
+        now_utc = datetime.now(timezone.utc)
+        ts_slug = now_utc.strftime("%Y%m%dT%H%M%SZ")
+        out_dir = report.create_unique_dir(runs_dir / f"{ts_slug}_risk_{args.split}")
+        (out_dir / "risk.md").write_text(risk.render_markdown(result), encoding="utf-8")
+        with open(out_dir / "risk.json", "w", encoding="utf-8") as f:
+            json.dump(validation.sanitize_json(result), f, indent=2, allow_nan=False)
+    except (RuntimeError, ValueError, FileNotFoundError, OSError, yaml.YAMLError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(out_dir)
+    return 0
+
+
+def _cmd_risk_killswitch(args: argparse.Namespace) -> int:
+    from crypto_bt import risk
+
+    try:
+        risk_cfg = risk.load_risk_config(args.risk_config, require_targets=True)
+        base_cfg = risk.load_base_config(risk_cfg, risk_config_path=args.risk_config)
+        result = risk.kill_switch_report(
+            risk_cfg,
+            base_cfg,
+            risk_config_path=args.risk_config,
+        )
+        runs_dir = _resolve_runs_dir()
+        now_utc = datetime.now(timezone.utc)
+        ts_slug = now_utc.strftime("%Y%m%dT%H%M%SZ")
+        out_dir = report.create_unique_dir(runs_dir / f"{ts_slug}_risk_killswitch")
+        (out_dir / "killswitch.md").write_text(
+            risk.render_kill_switch_markdown(result), encoding="utf-8"
+        )
+        with open(out_dir / "killswitch.json", "w", encoding="utf-8") as f:
+            json.dump(validation.sanitize_json(result), f, indent=2, allow_nan=False)
+    except (RuntimeError, ValueError, FileNotFoundError, OSError, yaml.YAMLError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(out_dir)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crypto_bt", description="Crypto strategy backtester")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2246,6 +2313,45 @@ def build_parser() -> argparse.ArgumentParser:
         help="Forward-test data directory (default: data/forward)",
     )
     p_frep.set_defaults(func=_cmd_forward_report)
+
+    p_rsig = subparsers.add_parser(
+        "risk-sigma-targets",
+        help="Compute Train median EWMA volatility targets (VT/DVT) for SPEC 19 Part B",
+    )
+    p_rsig.add_argument(
+        "--risk-config",
+        default="configs/risk_overlays.yaml",
+        help="Path to risk overlays YAML config file",
+    )
+    p_rsig.set_defaults(func=_cmd_risk_sigma_targets)
+
+    p_rbt = subparsers.add_parser(
+        "risk-backtest",
+        help="Evaluate pre-registered risk overlays on train or validation (SPEC 19 Part B)",
+    )
+    p_rbt.add_argument(
+        "--split",
+        required=True,
+        choices=["train", "validation"],
+        help="Data split to evaluate (holdout/test never allowed)",
+    )
+    p_rbt.add_argument(
+        "--risk-config",
+        default="configs/risk_overlays.yaml",
+        help="Path to risk overlays YAML config file",
+    )
+    p_rbt.set_defaults(func=_cmd_risk_backtest)
+
+    p_rks = subparsers.add_parser(
+        "risk-killswitch",
+        help="Calibrate kill-switch thresholds on pooled train+validation (SPEC 19 Part A)",
+    )
+    p_rks.add_argument(
+        "--risk-config",
+        default="configs/risk_overlays.yaml",
+        help="Path to risk overlays YAML config file",
+    )
+    p_rks.set_defaults(func=_cmd_risk_killswitch)
 
     return parser
 
