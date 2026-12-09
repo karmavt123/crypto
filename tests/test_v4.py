@@ -1034,6 +1034,39 @@ def test_split_guards_evaluate_verdict_and_v4_backtest_cli(
 
 
 # 11. v4-holdout guardrails (flag, dirty tree, holdout_end, 1h+15m coverage) and one-shot lock.
+def _stub_eligibility(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    eligible: bool,
+    failed_check: str | None = None,
+    e1_vs_e0_passed: bool | None = None,
+) -> list[str]:
+    """Replace ``v4.evaluate`` and ``v4.verdict`` with stubs so the holdout guard is deterministic.
+
+    Returns the list that records which splits ``v4.evaluate`` was asked for.
+    """
+    calls: list[str] = []
+
+    def fake_evaluate(v4_cfg_: Any, base_cfg_: Any, split_name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(split_name)
+        return {"split": split_name}
+
+    def fake_verdict(train_res: Any, val_res: Any) -> dict[str, Any]:
+        checks = {name: True for name in ("q1", "q2", "q3", "q4", "q5")}
+        if failed_check is not None:
+            checks[failed_check] = False
+        entry = {
+            "checks": checks,
+            "eligible": eligible,
+            "e1_vs_e0_passed": e1_vs_e0_passed,
+        }
+        return {"per_config": {"E0": dict(entry), "E1": dict(entry)}}
+
+    monkeypatch.setattr(v4, "evaluate", fake_evaluate)
+    monkeypatch.setattr(v4, "verdict", fake_verdict)
+    return calls
+
+
 def test_v4_holdout_guardrails_and_one_shot_lock(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1159,6 +1192,10 @@ def test_v4_holdout_guardrails_and_one_shot_lock(
             allow_dirty=True,
         )
 
+    # From here on the guard must pass: SPEC 21.6 eligibility is stubbed as True (the real guard is
+    # covered by test_v4_holdout_refuses_config_not_eligible_under_21_6).
+    _stub_eligibility(monkeypatch, eligible=True)
+
     # 6) First v4-holdout run for E0 succeeds, writes holdout.md + holdout.json, and records dual 1h+15m lock.
     rc_e0 = cli.main(
         [
@@ -1253,3 +1290,124 @@ def test_v4_holdout_guardrails_and_one_shot_lock(
             loaded_15m=loaded_15m,
             allow_dirty=True,
         )
+
+
+def test_v4_holdout_refuses_config_not_eligible_under_21_6(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    d15_a, d1h_a = _make_15m_and_1h("2024-01-01T00:00:00Z", n_hours=60 * 24, seed=401, base_price=100.0)
+    d15_b, d1h_b = _make_15m_and_1h("2024-01-01T00:00:00Z", n_hours=60 * 24, seed=402, base_price=50.0)
+    loaded_1h, loaded_15m = _write_dual_parquets(
+        tmp_path / "data",
+        {SYMBOLS[0]: d1h_a, SYMBOLS[1]: d1h_b},
+        {SYMBOLS[0]: d15_a, SYMBOLS[1]: d15_b},
+    )
+    base_cfg = _make_base_cfg(
+        train_end="2024-01-31",
+        validation_end="2024-02-20",
+        holdout_end="2024-02-29",
+    )
+    base_path = _write_yaml(tmp_path / "base.yaml", base_cfg)
+    v4_cfg = _make_v4_cfg(base_path)
+    v4_path = _write_yaml(tmp_path / "v4.yaml", v4_cfg)
+    runs_dir = tmp_path / "runs"
+
+    store: dict[tuple[str, str], tuple[pd.DataFrame, Path, str]] = {
+        **{(sym, "1h"): val for sym, val in loaded_1h.items()},
+        **{(sym, "15m"): val for sym, val in loaded_15m.items()},
+    }
+    monkeypatch.setattr(cli, "RUNS_DIR", runs_dir)
+    monkeypatch.setattr(risk, "DEFAULT_N_BOOT", 25)
+    monkeypatch.setattr(
+        data, "load", lambda sym, interval="1d", data_dir=data.DATA_DIR: store[(sym, interval)][0]
+    )
+    monkeypatch.setattr(
+        data,
+        "processed_path",
+        lambda sym, interval="1d", data_dir=data.DATA_DIR: store[(sym, interval)][1],
+    )
+
+    def nothing_written() -> bool:
+        no_lock = not cli.holdout_lock_path(runs_dir).exists()
+        no_dirs = (not runs_dir.exists()) or not any(runs_dir.glob("*_v4_holdout_*"))
+        return no_lock and no_dirs
+
+    # 1) E0 fails q2: refused, the failed criterion is named, Train and Validation (only) were evaluated.
+    calls = _stub_eligibility(monkeypatch, eligible=False, failed_check="q2")
+    with pytest.raises(RuntimeError, match=r"not eligible under SPEC 21\.6.*q2"):
+        v4.holdout_run(
+            v4_cfg,
+            base_cfg,
+            "E0",
+            runs_dir=runs_dir,
+            loaded_1h=loaded_1h,
+            loaded_15m=loaded_15m,
+            allow_dirty=True,
+        )
+    assert calls == ["train", "validation"]
+    assert nothing_written()
+
+    # 2) E1 fails the E1-vs-E0 verdict: refused and the verdict is named.
+    _stub_eligibility(monkeypatch, eligible=False, e1_vs_e0_passed=False)
+    with pytest.raises(RuntimeError, match="E1 vs E0"):
+        v4.holdout_run(
+            v4_cfg,
+            base_cfg,
+            "E1",
+            runs_dir=runs_dir,
+            loaded_1h=loaded_1h,
+            loaded_15m=loaded_15m,
+            allow_dirty=True,
+        )
+    assert nothing_written()
+
+    # 3) Through the CLI: exit code 1, an error on stderr, nothing written.
+    _stub_eligibility(monkeypatch, eligible=False, failed_check="q2")
+    rc = cli.main(
+        [
+            "v4-holdout",
+            "--config-id",
+            "E0",
+            "--config",
+            str(v4_path),
+            "--i-know-holdout-runs-once",
+            "--allow-dirty",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "not eligible" in captured.err
+    assert nothing_written()
+
+    # 4) A config with no verdict at all is refused too.
+    monkeypatch.setattr(v4, "verdict", lambda train_res, val_res: {"per_config": {}})
+    with pytest.raises(RuntimeError, match="no SPEC 21.6 verdict"):
+        v4.holdout_run(
+            v4_cfg,
+            base_cfg,
+            "E0",
+            runs_dir=runs_dir,
+            loaded_1h=loaded_1h,
+            loaded_15m=loaded_15m,
+            allow_dirty=True,
+        )
+    assert nothing_written()
+
+    # 5) The same data with an eligible verdict does run, and only then is the lock written.
+    _stub_eligibility(monkeypatch, eligible=True)
+    res = v4.holdout_run(
+        v4_cfg,
+        base_cfg,
+        "E0",
+        runs_dir=runs_dir,
+        n_boot=25,
+        break_even_n_iter=15,
+        loaded_1h=loaded_1h,
+        loaded_15m=loaded_15m,
+        v4_config_path=v4_path,
+        allow_dirty=True,
+    )
+    assert res["lock_key"] == "v4_E0@1h+15m"
+    assert "v4_E0@1h+15m" in cli.load_holdout_lock(runs_dir)

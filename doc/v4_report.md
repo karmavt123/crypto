@@ -65,6 +65,19 @@ Ghi chú về q2: trên Train, Sharpe của `E0` (1.44) cũng thấp hơn `donch
 | Train | −46.94% → −47.14% | −0.41% | 1.44 → 1.60 | −0.16 | 2172.56% | **Trượt** (MDD) |
 | Validation | −29.00% → −25.83% | 10.95% | 0.50 → 0.54 | −0.04 | 29.50% | **Trượt** (MDD) |
 
+**Mức nhiễu của khác biệt Sharpe (bổ sung, không đổi phán quyết).** q2 so Sharpe với `donchian_v21`, nhưng với cỡ mẫu này khác biệt Sharpe rất nhiễu. Bootstrap khối có ghép cặp (các ngày được lấy cùng nhau cho hai chiến lược; khối trung bình 20 ngày, 2000 lần, seed 42; `L0`, phí 1×; chạy lại bằng `python scripts/v4_diag.py --part A`):
+
+| Tập | So sánh | Khác biệt Sharpe | Khoảng tin cậy 95% | $P(\text{khác biệt} > 0)$ |
+|---|---|---:|---|---:|
+| Validation (911 ngày) | `E0` − `donchian_v21` | −0.16 | [−0.75, +0.53] | 0.32 |
+| Validation | `E1` − `donchian_v21` | −0.12 | [−0.72, +0.58] | 0.37 |
+| Validation | `E1` − `E0` | +0.04 | [−0.13, +0.19] | 0.69 |
+| Train (2327 ngày) | `E0` − `donchian_v21` | −0.12 | [−0.49, +0.21] | 0.25 |
+| Train | `E1` − `donchian_v21` | +0.04 | [−0.35, +0.39] | 0.58 |
+| Train | `E1` − `E0` | +0.16 | [−0.01, +0.31] | 0.97 |
+
+Cách đọc đúng: **không có bằng chứng `E0` kém hơn `donchian_v21`, và cũng không có bằng chứng ngược lại.** Mọi khoảng tin cậy đều chứa 0 và rộng hơn ±0.3 (Validation hơn ±0.5), nên một ngưỡng "Sharpe ≥" ở q2 gần như là tung đồng xu ở cỡ mẫu này (nhất quán với SPA p = 0.76 ở v2.1). q2 là tiêu chí đã đăng ký trước nên phán quyết "không đủ điều kiện" giữ nguyên. Theo 17.2 cũng **không** dùng bảng này, kể cả dòng Train `E1` − `E0` (+0.16, $P$ = 0.97), để đổi tiêu chí hay chọn lại cấu hình.
+
 ## 5. Kết quả chi tiết
 
 ### 5.1 Train (2017-08 đến 2023-12, `L0`, phí 1×, kèm lợi nhuận ở 2× và 3×)
@@ -186,7 +199,8 @@ Số `L30` có trong `runs/20261209T053108Z_v4_both/v4.md`. Có hướng chung n
 
 Đọc bảng:
 - Giá đi trong 15 phút trung bình khoảng 25–95 bps theo trị tuyệt đối, nhưng **không lệch về phía bất lợi** một cách nhất quán. Mức trượt giá 5 bps mỗi chiều đang giả định không bị bác bỏ bởi việc trễ 15 phút.
-- Ngoại lệ đáng chú ý là `donchian_v21` trên Train: +15 bps mỗi lệnh, cả mua lẫn bán đều bất lợi. Đây là chiến lược đang chạy Forward. Với khoảng 234 lệnh và độ phân tán khoảng 80 bps, sai số chuẩn khoảng 6 bps, nên +15 bps nằm cách 0 khoảng 2 sai số chuẩn. Trên Validation con số này là −4 bps. Giải thích hợp lý: lệnh của Donchian vào đúng lúc giá phá đỉnh hoặc đáy, nên giá thường đi tiếp vài phút đầu giờ. Điều này cần theo dõi bằng giá khớp thật khi có tiền thật (v5), không kết luận được từ đây.
+- Ngoại lệ đáng chú ý là `donchian_v21` trên Train: +15.2 bps mỗi lệnh, cả mua (+17.6) lẫn bán (+12.8) đều bất lợi. Đây là chiến lược đang chạy Forward. Nhưng độ chắc chắn thấp: 234 lệnh, độ lệch chuẩn khoảng 142 bps, sai số chuẩn **9.3 bps**, nên +15.2 bps chỉ cách 0 khoảng **1.6 sai số chuẩn**. Bootstrap theo tháng (các lệnh cùng tháng của 5 đồng đi cùng nhau) cho khoảng tin cậy 95% **[−4.2, +36.5] bps, chứa 0**. Trên Validation con số là −4.2 bps, khoảng [−15.5, +8.9].
+- So với cả họ: trong 51 cấu hình Donchian của lưới v2.1 (đều có ít nhất 30 lệnh), trung vị trượt giá có hướng ở `L15` là −1.4 bps trên Train (37% cấu hình bất lợi) và −5.4 bps trên Validation (18% bất lợi); `donchian_v21` đứng thứ 6/51 về mức bất lợi trên Train và 19/51 trên Validation. Vậy không có bằng chứng cho một lệch bất lợi có hệ thống của lệnh Donchian. Cách giải thích "giá phá đỉnh thì thường đi tiếp vài phút đầu giờ" không được dữ liệu của cả họ ủng hộ (nếu đúng, cả họ phải lệch về phía bất lợi) nên bỏ. Giả thuyết còn lại, **chưa kiểm**: `donchian_v21` được chọn vì tốt nhất trên Train ở `L0`, nên phần "may" ở `L0` bị lấy lại ở `L15`; hoặc đơn giản là nhiễu. Cần theo dõi bằng giá khớp thật khi có tiền thật (v5), không kết luận được từ đây. Số liệu chạy lại bằng `python scripts/v4_diag.py --part B`.
 - Tác động lên toàn kỳ nhỏ vì `donchian_v21` ít giao dịch (khoảng 5 lệnh mỗi đồng mỗi năm): Sharpe Train giảm 0.02.
 
 ## 7. Việc còn lại

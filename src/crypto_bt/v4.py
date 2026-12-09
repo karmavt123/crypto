@@ -1613,6 +1613,60 @@ def verdict(train_result: dict[str, Any], val_result: dict[str, Any]) -> dict[st
     }
 
 
+def _require_eligible_for_holdout(
+    v4_cfg: dict[str, Any],
+    base_cfg: dict[str, Any],
+    config_id: str,
+    *,
+    loaded_1h: dict[str, Any],
+    loaded_15m: dict[str, Any],
+    v4_config_path: str | Path | None,
+    seed: int | None,
+    n_boot: int | None,
+    mean_block: float | None,
+    break_even_n_iter: int,
+) -> dict[str, Any]:
+    """Refuse the soft holdout unless ``config_id`` passes SPEC 21.6 on Train and Validation.
+
+    The verdict is recomputed here from the data (never read from a file), so it cannot be
+    stale or edited. Only Train and Validation are evaluated; no holdout row is touched.
+    Raises ``RuntimeError`` naming the failed criteria. Must run before anything is written.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    for split_name in ("train", "validation"):
+        results[split_name] = evaluate(
+            v4_cfg,
+            base_cfg,
+            split_name,
+            seed,
+            n_boot=n_boot,
+            mean_block=mean_block,
+            break_even_n_iter=break_even_n_iter,
+            loaded_1h=loaded_1h,
+            loaded_15m=loaded_15m,
+            v4_config_path=v4_config_path,
+        )
+    verd = verdict(results["train"], results["validation"])
+    info = (verd.get("per_config") or {}).get(config_id)
+    if info is None:
+        raise RuntimeError(
+            f"Refusing to run v4-holdout because {config_id} has no SPEC 21.6 verdict "
+            "(it is not eligible)."
+        )
+    if bool(info.get("eligible")):
+        return verd
+
+    failed = [name for name, ok in (info.get("checks") or {}).items() if ok is not True]
+    if info.get("e1_vs_e0_passed") is False:
+        failed.append("E1 vs E0")
+    detail = ", ".join(failed) if failed else "see v4-backtest report"
+    raise RuntimeError(
+        f"Refusing to run v4-holdout because {config_id} is not eligible under SPEC 21.6 "
+        f"on Train and Validation (failed: {detail}). The soft holdout is only for configs "
+        "that passed 21.6, and it runs once per config."
+    )
+
+
 def holdout_run(
     v4_cfg: dict[str, Any],
     base_cfg: dict[str, Any],
@@ -1639,6 +1693,8 @@ def holdout_run(
         must pass before execution.
       - Both 1h and 15m data must cover ``holdout_end`` (1h last bar >= ``holdout_end + 1d - 1h``;
         15m last bar >= ``holdout_end + 1d - 15m``).
+      - The config must be eligible under SPEC 21.6 on Train and Validation: the verdict is
+        recomputed here and the run is refused (before any file is written) if it is not.
       - Slices with ``cli.split(..., 'holdout')`` directly (never ``risk._prepare_split_data``).
       - Writes ``runs/<ts>_v4_holdout_<config_id>/holdout.md`` and ``holdout.json``, then
         records ``holdout_lock.json`` with combined config hash and dual 1h+15m data manifest.
@@ -1711,6 +1767,21 @@ def holdout_run(
                 f"15m data for {sym} ends at {df_15m.index[-1].isoformat()}, earlier than required "
                 f"last bar {req_15m.isoformat()} for split.holdout_end={holdout_end_raw!r}."
             )
+
+    # SPEC 21.6 / 21.8 B4: only configs that passed 21.6 may use the soft holdout.
+    # Refuse here, before the holdout slice is prepared and before any file is written.
+    _require_eligible_for_holdout(
+        v4_cfg,
+        base_cfg,
+        config_id,
+        loaded_1h=l1h,
+        loaded_15m=l15m,
+        v4_config_path=v4_config_path,
+        seed=seed,
+        n_boot=n_boot,
+        mean_block=mean_block,
+        break_even_n_iter=break_even_n_iter,
+    )
 
     prepared = _prepare_v4_split(base_cfg, "holdout", l1h, l15m)
 
