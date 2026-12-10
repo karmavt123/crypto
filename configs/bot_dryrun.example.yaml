@@ -1,0 +1,72 @@
+# v5 trading bot example configuration: DRY-RUN mode (SPEC 22).
+# Copy to a local config file (outside git if customized with key paths).
+# Base URL is hard-coded by mode: dry-run -> https://api.binance.com (public read-only endpoints only).
+# No Binance API keys are used in dry-run; all orders execute against a local persisted paper account.
+
+mode: dry-run
+
+# Forward test inputs (read-only; Forward updates at minute 10, bot runs at minute 20).
+registry_path: configs/forward_registry.yaml
+forward_dir: data/forward
+strategy_entry: donchian_v21
+symbols:
+  - BTCUSDT
+  - ETHUSDT
+  - BNBUSDT
+  - SOLUSDT
+  - XRPUSDT
+
+# Persistent state, append-only JSONL journal, and process lock (under gitignored data/).
+state_path: data/bot/dryrun_state.json
+journal_path: data/bot/dryrun_journal.jsonl
+lock_path: data/bot/dryrun.lock
+
+# Independent per-coin budget (SPEC A8/A9): 5 coins x 1000 USDT = 5000 USDT total.
+budget_usdt_per_coin: 1000
+
+# Kill-switch thresholds for donchian_v21 from doc/r5_report.md section 3 (SPEC 22.8).
+kill_switch:
+  warn_dd: 0.2795           # Tier 1: alarm only
+  stop_new_dd: 0.4678       # Tier 1b: latched stop opening new positions
+  daily_loss_limit: 0.0838  # Tier 2: UTC-day halt on new entries (to be recalibrated in T1b)
+  floor_equity: 3000.0      # Tier 3: 0.6 x total budget (5 x 1000); latched sell-all
+  flatten_on_fault: false   # Tier 4 fault blocks orders without auto-selling
+  flatten_on_day_halt: false # Tier 2 blocks new entries only (R5 decision)
+
+# Strategy-independent hard limits (SPEC 22.3 item 4, BUY orders only).
+limits:
+  buy_max_ledger_mult: 1.05 # Max single buy <= 1.05 x coin's current ledger value
+  daily_buy_cap_mult: 2.0   # Max total UTC-day buys <= 2.0 x total current equity
+
+# Safety & freshness thresholds (SPEC 22.3 item 6 & FINAL DECISIONS).
+safety:
+  skip_fault_hours: 24      # Continuous skipping > 24h latches a tier-4 fault
+  clock_skew_max_s: 5       # |server_time - local_time| > 5s skips the round
+  price_dev_max: 0.10       # |ticker - last_closed_close| / close > 10% skips the round
+  downtime_alert_hours: 3   # Alert once when > 3h elapsed since last completed round
+  pending_max_rounds: 3     # Non-terminal order still open after 3 rounds latches a fault
+
+# Paper execution assumptions for dry-run (matches backtest costs in forward_registry.yaml).
+paper:
+  slippage: 0.0005          # 5 bp adverse slippage per side
+  fee: 0.001                # 10 bp fee per side charged in the received asset
+
+# Per-asset absolute reconciliation tolerances.
+reconcile:
+  default_tolerance: "0.00001"
+  tolerances:
+    USDT: "0.01"
+    BTC: "0.00001"
+    ETH: "0.0001"
+    BNB: "0.001"
+    SOL: "0.001"
+    XRP: "0.01"
+
+# HTTP client settings.
+http:
+  timeout_s: 10
+  recv_window_ms: 5000
+
+# Optional: Telegram notifications are read from env vars TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID,
+# or from an external key_file located OUTSIDE this repository directory:
+# key_file: "C:/Users/ASUS/.crypto_bot/notify.env"

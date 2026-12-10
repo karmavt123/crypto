@@ -35,7 +35,7 @@ Bản duyệt đầu ghi tổng mua mỗi ngày tối đa bằng tổng vốn hi
 
 ## 3. Kiểm tra
 
-- `tests/test_killswitch.py`: 18 qua (15 cũ và 3 mới). Full test: xem mục 4.
+- `tests/test_killswitch.py`: 18 qua (15 cũ và 3 mới). Full test (2026-12-10): 191 qua (188 cũ và 3 mới), mất khoảng 88 giây.
 - `doc/SPEC.md` giữ CRLF (số dòng CRLF bằng số dòng LF, không ký tự điều khiển lạ); `git diff --ignore-space-at-eol` chỉ có mục 22 và `killswitch.py`, test, script mới.
 - **Chưa kiểm:** (a) endpoint tra lệnh theo `origClientOrderId`: trang tài liệu Binance mình đọc chỉ liệt kê tên (Gemini đối chiếu ở T1); (b) Testnet có áp phí bằng BNB hay không, và giá Testnet có khớp thị trường thật không: tài liệu không nói; (c) toàn bộ phần bot (T1) chưa có code, mọi điều khoản mới chỉ được kiểm bằng đọc.
 
@@ -44,3 +44,12 @@ Bản duyệt đầu ghi tổng mua mỗi ngày tối đa bằng tổng vốn hi
 1. Hệ số giới hạn ngày: **2** (mục 2.2).
 2. Các điều 13 đến 15 và bước T1b: đã đọc lại, giữ như trên. Ghi chú cho v6: ở `live`, nạp hoặc rút tiền giữa chừng làm đối soát lệch mà `reset-books` bị từ chối, nên trước v6 cần quy trình riêng (ví dụ `reset-books` ở `live` khi có file xác nhận).
 3. Nếu ổn, bước kế tiếp là prompt cho Gemini viết T1 (kèm mục 3(a) để đối chiếu tài liệu).
+
+## 5. T1: code bot (2026-12-10, chưa commit)
+
+- **Cách làm:** Claude viết kế hoạch, Gemini góp ý (thêm: kiểm lệnh đang mở trên sàn, `DryRunExchange` chạy cùng code với Testnet, phần diễn tập tách khỏi sổ chiến lược, không bao giờ dùng lại mã lệnh đã kết thúc, bộ lọc `NOTIONAL`/`MARKET_LOT_SIZE`, phí bằng 0, kline lấy 2 nến), Gemini viết, Claude đọc hết và cho sửa một vòng.
+- **File mới:** `src/crypto_bt/bot/` (`config`, `exchange`, `fake_exchange`, `ledger`, `notify`, `runner`, `store`, `__main__`), `configs/bot_dryrun.example.yaml`, `configs/bot_testnet.example.yaml`, `tests/test_bot_*.py` (50 test). Không đụng file đóng băng 18.9. Chạy: `python -m crypto_bt.bot init|run|status|clear-fault|rearm|reset-books|drill --config <file>`.
+- **Làm rõ so với SPEC 22.3 điều 3:** khi khởi động lại còn lệnh chờ, bot **tra lệnh theo mã trước** (nếu đã khớp thì ghi sổ, để một lần dừng giữa chừng không bị tính là lệch), rồi mới đối soát; lệnh sàn báo "không có" chỉ được xóa khỏi kho sau khi đối soát qua, và chỉ khi đó mới được gửi lại cùng mã. Lỗi chốt (tầng 4) chặn mọi lệnh trừ lệnh bán hết của tầng 3, và lệnh đó vẫn cần đối soát vòng đó qua.
+- **Vòng sửa của Claude:** chỉ báo Telegram khi lỗi chốt **mới** xảy ra (vẫn ghi nhật ký mỗi vòng); `run` lỗi bất ngờ thì báo Telegram; thêm test cho tầng 1b và 2 chặn lệnh mua mới, dữ liệu cũ bỏ qua vòng, che token Telegram.
+- **Kiểm tra:** full test 241 qua (191 cũ và 50 mới); `scripts/forward_check.py` sạch (0 lệch); kiểm đột biến: gỡ từng chốt an toàn (gửi lại mù, đối soát, giới hạn cứng, phí lạ, lỗi chặn lệnh, cầu dao chặn mua, lệch đồng hồ, dữ liệu cũ, phí trừ vào đồng cơ sở, che token, `reset-books` ở `live`) thì đều có test hỏng. Chạy thử `dry-run` thật (chỉ đọc API công khai Binance, trên bản sao nến trong thư mục tạm): `init`, 2 vòng `run` (trọng số 0 cả 5 đồng, khớp Forward), diễn tập mua rồi bán 20 USDT BTC, vòng sau đối soát qua.
+- **Chưa kiểm:** chưa chạy với Testnet thật (cần khóa của Khoa, bước T3); các chi tiết API Binance (`GET /api/v3/order` theo `origClientOrderId`, mã lỗi, `NOTIONAL` tính theo giá trung bình 5 phút) chỉ dựa trên hiểu biết của Gemini và Claude, chưa đối chiếu tài liệu; Telegram chưa thử gửi thật.
