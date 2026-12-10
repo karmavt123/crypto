@@ -957,7 +957,7 @@ Nếu không cấu hình nào qua 21.6 thì v4 kết thúc bằng báo cáo "ch�
 
 ## 22. Thiết kế v5: bot chạy trên Binance Testnet (đề xuất 2026-12-09, **đã duyệt 2026-12-10**)
 
-> **Trạng thái (2026-12-10): T0 xong** (Khoa duyệt cả 10 câu 22.8, xem cuối mục). **T1 (code) xong 2026-12-10:** `src/crypto_bt/bot/`, cấu hình mẫu, 50 test (xem `doc/v5_log.md` mục 5); chưa tạo khóa, chưa chạy Testnet; bước kế tiếp là T1b (hiệu chỉnh tầng 2) và T2 (`dry-run` trên máy Khoa). Mã bước dùng chữ **T** (bước của v5), để không lẫn với B (v4), F (Forward), R (mục 19). Phần cầu dao đã có code và test: `src/crypto_bt/killswitch.py`, kết quả hiệu chỉnh ở `doc/r5_report.md`. **Sửa sau review (2026-12-10, xem `doc/v5_log.md`):** giới hạn cứng chỉ áp cho lệnh mua (22.3 điều 4), `dry-run` có sổ giả (điều 1), `clear-fault` tách khỏi `rearm` (điều 7), thêm điều 13 đến 15 và bước T1b (22.7).
+> **Trạng thái (2026-12-10): T0 xong** (Khoa duyệt cả 10 câu 22.8, xem cuối mục). **T1 (code) xong 2026-12-10:** `src/crypto_bt/bot/`, cấu hình mẫu, 50 test (xem `doc/v5_log.md` mục 5); chưa tạo khóa, chưa chạy Testnet; **T1b đã tính xong 2026-12-10** (`doc/r5_report.md` mục 4.4), Khoa chốt 10,18% cho `donchian_v21`; bước kế tiếp là T2 (`dry-run` trên máy Khoa). Mã bước dùng chữ **T** (bước của v5), để không lẫn với B (v4), F (Forward), R (mục 19). Phần cầu dao đã có code và test: `src/crypto_bt/killswitch.py`, kết quả hiệu chỉnh ở `doc/r5_report.md`. **Sửa sau review (2026-12-10, xem `doc/v5_log.md`):** giới hạn cứng chỉ áp cho lệnh mua (22.3 điều 4), `dry-run` có sổ giả (điều 1), `clear-fault` tách khỏi `rearm` (điều 7), thêm điều 13 đến 15 và bước T1b (22.7).
 
 ### 22.1 Mục tiêu và ranh giới
 
@@ -1033,7 +1033,7 @@ Tách lớp sàn thành một giao diện; viết `FakeExchange` mô phỏng đ�
 | T-A: `dry-run` sang `testnet` | Mọi test 22.5 qua; `dry-run` chạy liên tục tối thiểu 14 ngày với trọng số bằng hệt Forward ở mọi nến; không vòng nào bị lỡ ngoài lúc máy tắt | Số 14 ngày là đề xuất |
 | T-B: `testnet` sang tiền thật nhỏ (v6) | Testnet chạy liên tục tối thiểu 60 ngày (lúc máy tắt và các lần Testnet bị đặt lại không tính là gián đoạn, nhưng bot phải phát hiện và xử lý đúng theo 22.3); không lệnh trùng, không lệnh vượt giới hạn cứng; mọi lệch đối soát được phát hiện trong một vòng; đã làm đủ các diễn tập 22.5 và bot hành xử đúng; độ trễ trung vị dưới 60 giây | Số 60 ngày và 60 giây là đề xuất |
 | T-C: chiến lược cho v6 | Tuân theo 18.2: một cấu hình đã qua cổng 8.1.2 **và** vượt buy and hold cùng độ biến động với khoảng tin cậy chặn dưới dương trên Forward | **Điều kiện này có thể không bao giờ thỏa**; khi đó dự án dừng ở v5 và đó là kết quả hợp lệ |
-| v6 | Số tiền nạp là số tiền Khoa chấp nhận mất; mức sàn tầng 3 theo số đó (xem `doc/r5_report.md`); khóa chỉ bật quyền trade, tắt rút tiền, giới hạn IP; **Khoa tự bấm chạy** | Không có chuyển tự động |
+| v6 | Số tiền nạp là số tiền Khoa chấp nhận mất; mức sàn tầng 3 theo số đó (xem `doc/r5_report.md`); khóa chỉ bật quyền trade, tắt rút tiền, giới hạn IP; **Khoa tự bấm chạy**; trước v6 phải có quy trình đổi vốn ở `live` (nạp hoặc rút làm đối soát lệch, mà `reset-books` bị từ chối ở `live`; xem `doc/v5_log.md` mục 4) | Không có chuyển tự động |
 
 Qua T-A và T-B chỉ nói rằng ống nước đáng tin, **không** nói chiến lược có lợi. T-C mới nói về chiến lược.
 
@@ -1043,7 +1043,7 @@ Qua T-A và T-B chỉ nói rằng ống nước đáng tin, **không** nói chi�
 |---|---|---|
 | T0 | Khoa duyệt mục này và các câu 22.8 | Khoa (xong 2026-12-10) |
 | T1 | Code (giao diện sàn, `FakeExchange`, bộ thi hành, đối soát, kho trạng thái, nhật ký, nối `killswitch`) ở file mới, cấu hình mẫu, test 22.5 | Gemini viết, Claude xem lại (xong 2026-12-10) |
-| T1b | Hiệu chỉnh lại ngưỡng tầng 2 trên cùng cách đo với bot (lỗ chạy theo từng giờ so với vốn đầu ngày UTC, vốn theo giá đóng của nến), bằng `scripts/r5_killswitch_sim.py` mở rộng; ghi vào `doc/r5_report.md`; **xong trước T3**. Tầng 2 chỉ chặn mở mới nên rủi ro thấp | Claude tính, Khoa chốt số |
+| T1b (xong 2026-12-10, Khoa chốt 10,18%) | Hiệu chỉnh lại ngưỡng tầng 2 trên cùng cách đo với bot (lỗ chạy theo từng giờ so với vốn đầu ngày UTC, vốn theo giá đóng của nến), bằng `scripts/r5_killswitch_sim.py` mở rộng; ghi vào `doc/r5_report.md`; **xong trước T3**. Tầng 2 chỉ chặn mở mới nên rủi ro thấp | Claude tính, Khoa chốt số |
 | T2 | Chạy `dry-run` trên máy của Khoa, đối chiếu trọng số với Forward | Khoa chạy |
 | T3 | Khoa tạo khóa Testnet, đặt ngoài repo, tắt trả phí bằng BNB ở tài khoản (điều 14), bật chế độ `testnet` | Khoa |
 | T4 | Diễn tập 22.5 và chạy liên tục; báo cáo hằng tháng `doc/testnet_report_YYYY-MM.md` (các số ở 22.4) | Khoa chạy, Claude xem lại |

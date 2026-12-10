@@ -69,6 +69,17 @@ Số lần lỗ ngày vượt ngưỡng (3.3 đến 3.6 mỗi năm) cao hơn kho
 
 Về dòng "Tầng 1b + tầng 2" của `donchian_v21`: chỉ có **một** cửa sổ bị đổi (lợi hơn 24 điểm, MDD nông hơn 3 điểm). Một mẫu duy nhất không nói được gì. Trên đường gốc, sau lúc tầng 1b bắn (2 cửa sổ), lợi suất 90 ngày kế tiếp trung bình +2.2% (một lên, một xuống): cũng không kết luận được.
 
+### 4.4 T1b: hiệu chỉnh lại tầng 2 theo cách đo của bot (2026-12-10)
+
+Cách đo: với mỗi ngày UTC, lấy lỗ sâu nhất ở giá đóng của bất kỳ nến giờ nào so với vốn cuối ngày hôm trước (đúng phép tính của `KillSwitch.step`; script tự kiểm rằng số ngày vượt ngưỡng khớp với số lần cầu dao thật bắn). Ngưỡng là phân vị 99,5% của số đó. Dữ liệu (Train + Validation gộp, 3240 ngày), chi phí 2× và mức đuôi 0,5% giữ nguyên như mục 3, chỉ đổi cách đo.
+
+| Chiến lược | Ngưỡng cũ (đóng cửa đến đóng cửa) | Ngưỡng mới (theo giờ) | Khoảng tin cậy 95% | Số lần bắn mỗi năm, cũ → mới | Mỗi cửa sổ 1 năm vốn mới, cũ → mới |
+|---|---:|---:|---:|---:|---:|
+| `donchian_v21` | 8,38% | **10,18%** | 8,8% đến 14,3% | 4,2 → 1,9 | 3,6 → 2,0 |
+| `sma_v21` | 9,00% | **11,17%** | 8,9% đến 14,4% | 3,4 → 1,9 | 3,3 → 1,6 |
+
+Số lần bắn 1,9 mỗi năm trên cả đường là do thiết kế (0,5% số ngày), không phải bằng chứng. Khoảng tin cậy rộng vì ngưỡng chỉ dựa vào khoảng 17 ngày tệ nhất. Tầng 2 chỉ chặn mở mới và không đổi quyết định nào trong 96 cửa sổ ở ngưỡng cũ (4.3), nên ngưỡng mới, vốn lỏng hơn, cũng vậy: lựa chọn này chủ yếu quyết định bot báo động bao nhiêu lần. **Khoa chốt 10,18% cho `donchian_v21` (2026-12-10);** cấu hình mẫu của bot đã đổi sang 0.1018.
+
 ## 5. Điều rút ra và các quyết định cho Khoa
 
 Mình đề xuất, Khoa chốt (đây là R5 "Claude tính, Khoa chốt số"). **Khoa duyệt 2026-12-10:** câu 1, 2, 3 và 5 theo đề xuất; câu 4 (mức sàn) chốt ở v6, trong `dry-run` và Testnet dùng sàn 60% (SPEC 22.8 câu 6).
@@ -77,7 +88,7 @@ Mình đề xuất, Khoa chốt (đây là R5 "Claude tính, Khoa chốt số").
 |---|---|---|---|
 | 1 | Tầng 1 và 1b dùng ngưỡng ở mục 3 | Có | Bắn thường xuyên với cảnh báo (chỉ báo động), hiếm với 1b |
 | 2 | Tầng 2: hành động | **Chặn mở mới và báo; không bán hết** | Chặn mở mới là vô hại (không đổi quyết định nào); bán hết trong ngày chỉ giúp được 2 đến 4% số cửa sổ bị đổi (và làm trung vị lợi suất giảm khoảng 11 điểm) |
-| 3 | Tầng 2: cách đo | Hiệu chỉnh lại trên cùng cách đo với bot (lỗ chạy theo từng giờ) khi làm SPEC 22 | Hiện bắn 3.3 đến 3.6 lần/năm so với 1.8 theo thiết kế |
+| 3 | Tầng 2: cách đo | Hiệu chỉnh lại trên cùng cách đo với bot (lỗ chạy theo từng giờ) khi làm SPEC 22 | Hiện bắn 3.3 đến 3.6 lần/năm so với 1.8 theo thiết kế. **T1b đã tính (4.4):** `donchian_v21` 10,18%, `sma_v21` 11,17%; Khoa chốt 10,18% cho `donchian_v21` |
 | 4 | Tầng 3: mức sàn | Theo số tiền Khoa chấp nhận mất. **60% vốn** là mức duy nhất chưa từng bắn trong mẫu; mọi mức chặt hơn 75% sẽ tự cắt lợi suất khi chiến lược chạy đúng | Bảng 4.2 |
 | 5 | Sau khi tầng 1b hoặc tầng 3 bắn | Chốt hẳn, chỉ Khoa bật lại bằng tay (`rearm`) | `PROJECT.md` 5.3; sau tầng 1b chiến lược thường đang đứng ngoài thị trường nên vốn không tự hồi lại |
 
@@ -97,6 +108,7 @@ Lưu ý quan trọng khi chọn sàn: **sàn tính theo số tiền Khoa chấp 
 python -m crypto_bt risk-killswitch --risk-config configs/risk_overlays.yaml   # bảng ngưỡng (đã có)
 python scripts/r5_killswitch_sim.py --signals donchian_v21 --part 0/6 --json out_0.json   # chạy từng phần song song (k/6, k = 0..5)
 python scripts/r5_killswitch_sim.py --merge out_*.json            # gộp và in tóm tắt
+python scripts/r5_killswitch_sim.py --tier2                       # T1b, mục 4.4 (khoảng 1 phút)
 ```
 
 Mỗi cửa sổ mất vài giây; chạy đủ 96 cửa sổ × 2 chiến lược cần khoảng 8 phút trên 4 nhân. Khi v5 chọn chiến lược khác, thêm nó vào `configs/risk_overlays.yaml` (mục `signals`) rồi chạy lại.

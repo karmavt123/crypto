@@ -862,3 +862,28 @@ def test_stale_forward_missing_bar_and_stale_exchange_kline_skip_without_fault(t
     r_ok = run_round(cfg, ex, notifier=ListNotifier(), now_fn=clock)
     assert r_ok["status"] == "ok" and r_ok["fault"] is None
     assert len(ex.order_history) == 1 and ex.order_history[0].side == "BUY"
+
+
+def test_second_run_in_same_bar_does_not_step_kill_switch_again(tmp_path: Path) -> None:
+    symbols = ["BTCUSDT"]
+    cfg = _make_cfg(tmp_path, symbols)
+    clock = FakeClock(datetime(2026, 12, 10, 1, 20, tzinfo=timezone.utc))
+    bar0 = datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc)
+    px = _write_candles(cfg.forward_dir, symbols, bar0, {"BTCUSDT": 1})
+
+    ex = FakeExchange(prices=px, balances={"USDT": Decimal("2000")}, clock_fn=clock)
+    ex.set_all_klines_for_bar(bar0, px)
+    cmd_init(cfg, ex, now_fn=clock)
+
+    r1 = run_round(cfg, ex, notifier=ListNotifier(), now_fn=clock)
+    assert r1["status"] == "ok"
+    ks_after_first = load_state(cfg.state_path)["kill_switch"]
+
+    # Same bar, run again (restart / overlapping scheduler) with a different exchange close.
+    clock.advance(minutes=5)
+    ex.set_all_klines_for_bar(bar0, {"BTCUSDT": px["BTCUSDT"] * Decimal("0.5")})
+    run_round(cfg, ex, notifier=ListNotifier(), now_fn=clock)
+
+    steps = [e for e in _read_journal(cfg.journal_path) if e["event"] == "kill_switch_step"]
+    assert len(steps) == 1
+    assert load_state(cfg.state_path)["kill_switch"] == ks_after_first

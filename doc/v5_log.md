@@ -45,7 +45,7 @@ Bản duyệt đầu ghi tổng mua mỗi ngày tối đa bằng tổng vốn hi
 2. Các điều 13 đến 15 và bước T1b: đã đọc lại, giữ như trên. Ghi chú cho v6: ở `live`, nạp hoặc rút tiền giữa chừng làm đối soát lệch mà `reset-books` bị từ chối, nên trước v6 cần quy trình riêng (ví dụ `reset-books` ở `live` khi có file xác nhận).
 3. Nếu ổn, bước kế tiếp là prompt cho Gemini viết T1 (kèm mục 3(a) để đối chiếu tài liệu).
 
-## 5. T1: code bot (2026-12-10, chưa commit)
+## 5. T1: code bot (2026-12-10, commit `d340708`)
 
 - **Cách làm:** Claude viết kế hoạch, Gemini góp ý (thêm: kiểm lệnh đang mở trên sàn, `DryRunExchange` chạy cùng code với Testnet, phần diễn tập tách khỏi sổ chiến lược, không bao giờ dùng lại mã lệnh đã kết thúc, bộ lọc `NOTIONAL`/`MARKET_LOT_SIZE`, phí bằng 0, kline lấy 2 nến), Gemini viết, Claude đọc hết và cho sửa một vòng.
 - **File mới:** `src/crypto_bt/bot/` (`config`, `exchange`, `fake_exchange`, `ledger`, `notify`, `runner`, `store`, `__main__`), `configs/bot_dryrun.example.yaml`, `configs/bot_testnet.example.yaml`, `tests/test_bot_*.py` (50 test). Không đụng file đóng băng 18.9. Chạy: `python -m crypto_bt.bot init|run|status|clear-fault|rearm|reset-books|drill --config <file>`.
@@ -53,3 +53,11 @@ Bản duyệt đầu ghi tổng mua mỗi ngày tối đa bằng tổng vốn hi
 - **Vòng sửa của Claude:** chỉ báo Telegram khi lỗi chốt **mới** xảy ra (vẫn ghi nhật ký mỗi vòng); `run` lỗi bất ngờ thì báo Telegram; thêm test cho tầng 1b và 2 chặn lệnh mua mới, dữ liệu cũ bỏ qua vòng, che token Telegram.
 - **Kiểm tra:** full test 241 qua (191 cũ và 50 mới); `scripts/forward_check.py` sạch (0 lệch); kiểm đột biến: gỡ từng chốt an toàn (gửi lại mù, đối soát, giới hạn cứng, phí lạ, lỗi chặn lệnh, cầu dao chặn mua, lệch đồng hồ, dữ liệu cũ, phí trừ vào đồng cơ sở, che token, `reset-books` ở `live`) thì đều có test hỏng. Chạy thử `dry-run` thật (chỉ đọc API công khai Binance, trên bản sao nến trong thư mục tạm): `init`, 2 vòng `run` (trọng số 0 cả 5 đồng, khớp Forward), diễn tập mua rồi bán 20 USDT BTC, vòng sau đối soát qua.
 - **Chưa kiểm:** chưa chạy với Testnet thật (cần khóa của Khoa, bước T3); các chi tiết API Binance (`GET /api/v3/order` theo `origClientOrderId`, mã lỗi, `NOTIONAL` tính theo giá trung bình 5 phút) chỉ dựa trên hiểu biết của Gemini và Claude, chưa đối chiếu tài liệu; Telegram chưa thử gửi thật.
+
+## 6. Sửa theo `t1_feedback.md` và T1b (2026-12-10)
+
+- **2.1:** thêm test `test_second_run_in_same_bar_does_not_step_kill_switch_again`. Đổi guard thành `if True:` thì test hỏng, đúng tiêu chí.
+- **3.1:** `order_below_min` chỉ ghi lại khi lượng dust của đồng đó đổi, không ghi mỗi giờ.
+- **3.2:** mọi dòng nhật ký đều `fsync`.
+- **3.3:** sửa tiêu đề mục 5. **3.4:** không cần sửa.
+- **T1b:** `scripts/r5_killswitch_sim.py --tier2`; kết quả ở `r5_report.md` mục 4.4: `donchian_v21` 10,18%, `sma_v21` 11,17%. Khoa chốt 10,18% cho `donchian_v21`; hai cấu hình mẫu đã đổi.

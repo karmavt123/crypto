@@ -71,7 +71,7 @@ def test_example_configs_load_with_hardcoded_urls() -> None:
     assert dry.budget_usdt_per_coin == Decimal("1000")
     assert dry.kill_switch.warn_dd == pytest.approx(0.2795)
     assert dry.kill_switch.stop_new_dd == pytest.approx(0.4678)
-    assert dry.kill_switch.daily_loss_limit == pytest.approx(0.0838)
+    assert dry.kill_switch.daily_loss_limit == pytest.approx(0.1018)
     assert dry.kill_switch.floor_equity == pytest.approx(3000.0)
     assert dry.limits.buy_max_ledger_mult == Decimal("1.05")
     assert dry.limits.daily_buy_cap_mult == Decimal("2.0")

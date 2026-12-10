@@ -203,3 +203,4 @@ class Journal:
         with open(self.path, "a", encoding="utf-8", newline="\n") as f:
             f.write(line + "\n")
             f.flush()
+            os.fsync(f.fileno())

@@ -1169,7 +1169,7 @@ def run_round(
         orders_sent: list[dict[str, Any]] = []
         rate_limited_this_round = False
         timestamp_skipped = False
-        below_min_map = state.setdefault("last_below_min_bar", {})
+        below_min_map = state.setdefault("last_below_min", {})
 
         for sym in cfg.symbols:
             if rate_limited_this_round or timestamp_skipped:
@@ -1219,8 +1219,9 @@ def run_round(
                     continue
                 sizing = size_sell(book.qty, ticker, filters)
                 if sizing is None:
-                    if below_min_map.get(sym) != bar_iso:
-                        below_min_map[sym] = bar_iso
+                    dust_key = f"SELL:{book.qty}"
+                    if below_min_map.get(sym) != dust_key:
+                        below_min_map[sym] = dust_key
                         journal.write(
                             "order_below_min",
                             now_iso,
@@ -1268,8 +1269,9 @@ def run_round(
             if target == 0 and book.qty > 0:
                 sizing = size_sell(book.qty, ticker, filters)
                 if sizing is None:
-                    if below_min_map.get(sym) != bar_iso:
-                        below_min_map[sym] = bar_iso
+                    dust_key = f"SELL:{book.qty}"
+                    if below_min_map.get(sym) != dust_key:
+                        below_min_map[sym] = dust_key
                         journal.write(
                             "order_below_min",
                             now_iso,
@@ -1313,8 +1315,9 @@ def run_round(
                     continue
                 sizing = buy_sizer(book.usdt, ticker, filters)
                 if sizing is None:
-                    if below_min_map.get(sym) != bar_iso:
-                        below_min_map[sym] = bar_iso
+                    dust_key = f"BUY:{book.usdt}"
+                    if below_min_map.get(sym) != dust_key:
+                        below_min_map[sym] = dust_key
                         journal.write(
                             "order_below_min",
                             now_iso,
@@ -1482,7 +1485,7 @@ def cmd_init(
             "daily_buy_usdt": "0",
             "attempt_counts": {},
             "pending_order": None,
-            "last_below_min_bar": {},
+            "last_below_min": {},
             "ledger": ledger.to_dict(),
             "kill_switch": ks.to_dict(),
             "paper_account": (

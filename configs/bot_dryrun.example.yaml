@@ -28,7 +28,7 @@ budget_usdt_per_coin: 1000
 kill_switch:
   warn_dd: 0.2795           # Tier 1: alarm only
   stop_new_dd: 0.4678       # Tier 1b: latched stop opening new positions
-  daily_loss_limit: 0.0838  # Tier 2: UTC-day halt on new entries (to be recalibrated in T1b)
+  daily_loss_limit: 0.1018  # Tier 2: UTC-day halt on new entries (T1b, hourly measure, doc/r5_report.md 4.4)
   floor_equity: 3000.0      # Tier 3: 0.6 x total budget (5 x 1000); latched sell-all
   flatten_on_fault: false   # Tier 4 fault blocks orders without auto-selling
   flatten_on_day_halt: false # Tier 2 blocks new entries only (R5 decision)

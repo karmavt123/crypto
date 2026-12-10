@@ -9,6 +9,7 @@ capital 1000 USDT per coin, costs 2x = 10 bp fee + 20 bp slippage per side, i.e.
   * replay with the switch under three variants (exits fill at the next open; no re-entry after a latch).
 
 Usage: python scripts/r5_killswitch_sim.py [--signals donchian_v21,sma_v21] [--part 0/1] [--json out.json]
+       python scripts/r5_killswitch_sim.py --tier2   # T1b: tier-2 limit on the bot's hourly measure
 """
 from __future__ import annotations
 
@@ -252,6 +253,52 @@ def thresholds(risk_cfg: dict, base_cfg: dict, sig_entry: dict, data: dict[str, 
     return {"warn": -float(t["warn"]), "stop_new": -float(t["stop_new"]), "q99": -float(t["q99"]), "daily": float(t["daily_loss_limit"])}
 
 
+def daily_worst_loss(index: pd.DatetimeIndex, equity: np.ndarray, initial: float) -> np.ndarray:
+    """Worst loss seen at any bar of each UTC day vs the last equity before that day (what KillSwitch.step sees)."""
+    g = pd.Series(np.asarray(equity, dtype=np.float64), index=index).groupby(index.floor("D"))
+    return (1.0 - g.min() / g.last().shift(1).fillna(initial)).to_numpy()
+
+
+def tier2_recalibrate(base_cfg: dict, data: dict[str, Any], old: float) -> dict[str, Any]:
+    """T1b (SPEC 22.7): tier-2 limit on the bot's own measure, same 0.5% tail as risk.kill_switch_table."""
+    initial = float(base_cfg["capital"]["initial_usdt"]) * len(data["symbols"])
+    res = risk._run_from_split_weights(base_cfg, data["prepared"], data["w_split"], band=0.0, cost_mult=COST_MULT)
+    eq = res["portfolio_equity"]
+    loss = daily_worst_loss(eq.index, eq.to_numpy(), initial)
+    new = float(np.quantile(loss, 0.995))
+    # self-check: the vectorised measure must fire exactly when the real switch fires
+    for lim in (old, new):
+        ev = run_series(KillSwitchConfig(OFF, OFF, lim), initial, eq.index, eq.to_numpy())["events"]
+        assert sum(1 for _, k_ in ev if k_ == "day_halt") == int((loss > lim).sum())
+    n = len(loss)
+    rng = np.random.default_rng(SEED)
+    boot = [
+        np.quantile(loss[risk.stationary_bootstrap_path_indices(n, n, risk.DEFAULT_MEAN_BLOCK, rng)], 0.995)
+        for _ in range(N_BOOT)
+    ]
+    # fresh-capital windows, as the bot starts
+    union, win = data["union"], WINDOW_DAYS * 24
+    win_old, win_new = [], []
+    for lo in range(0, len(union) - win + 1, STEP_DAYS * 24):
+        hi = lo + win
+        run = make_runner(base_cfg, data, lo, hi, COST_MULT)
+        wl = daily_worst_loss(union[lo:hi], run({s: c["w"][lo:hi] for s, c in data["coins"].items()}), initial)
+        win_old.append(int((wl > old).sum()))
+        win_new.append(int((wl > new).sum()))
+    return {
+        "days": n,
+        "close_to_close_limit": old,
+        "hourly_limit": new,
+        "hourly_limit_ci95": [float(x) for x in np.quantile(boot, [0.025, 0.975])],
+        "fires_per_year_old": float((loss > old).sum() * 365.0 / n),
+        "fires_per_year_new": float((loss > new).sum() * 365.0 / n),
+        "worst_days": [float(x) for x in np.sort(loss)[::-1][:20]],
+        "n_windows": len(win_old),
+        "window_mean_old": float(np.mean(win_old)),
+        "window_mean_new": float(np.mean(win_new)),
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--signals", default="donchian_v21,sma_v21")
@@ -259,6 +306,7 @@ def main() -> int:
     ap.add_argument("--json", default=None)
     ap.add_argument("--limit", type=int, default=None, help="smoke test: only the first N windows of this part")
     ap.add_argument("--merge", nargs="*", default=None, help="merge JSON files from parallel parts and print the summary")
+    ap.add_argument("--tier2", action="store_true", help="T1b: only recalibrate tier 2 on the hourly measure")
     args = ap.parse_args()
     if args.merge:
         merged: dict[str, Any] = {}
@@ -286,9 +334,14 @@ def main() -> int:
             continue
         data = build(risk_cfg, base_cfg, sig_entry)
         thr = thresholds(risk_cfg, base_cfg, sig_entry, data)
+        if args.tier2:
+            print(json.dumps({sid: tier2_recalibrate(base_cfg, data, thr["daily"])}, indent=1), flush=True)
+            continue
         rows = simulate_signal(base_cfg, data, thr, (k, m), args.limit)
         results[sid] = {"thresholds": thr, "rows": rows, "summary": summarise(rows)}
         print(f"{sid}: thresholds {thr}, windows {len(rows)}", file=sys.stderr)
+    if args.tier2:
+        return 0
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(results, f, indent=1, default=str)
