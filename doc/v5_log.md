@@ -61,3 +61,8 @@ Bản duyệt đầu ghi tổng mua mỗi ngày tối đa bằng tổng vốn hi
 - **3.2:** mọi dòng nhật ký đều `fsync`.
 - **3.3:** sửa tiêu đề mục 5. **3.4:** không cần sửa.
 - **T1b:** `scripts/r5_killswitch_sim.py --tier2`; kết quả ở `r5_report.md` mục 4.4: `donchian_v21` 10,18%, `sma_v21` 11,17%. Khoa chốt 10,18% cho `donchian_v21`; hai cấu hình mẫu đã đổi.
+
+## 7. T2 chạy `dry-run` và sửa bộ đếm bỏ qua vòng (2026-12-11)
+
+- `dry-run` chạy trên máy Khoa từ 2026-12-10 05:47 UTC (tác vụ `crypto-bot-dryrun`, phút 20 mỗi giờ). Cúp điện khoảng 10 tiếng chiều 2026-12-10, bật lại chạy bình thường.
+- **Lỗi đã sửa:** vòng cuối trước khi máy tắt bị lỗi mạng thì thời gian máy tắt bị tính vào ngưỡng 24 giờ bỏ qua liên tục, có thể thành lỗi chốt oan. Giờ khoảng cách quá 3 giờ giữa hai lần bỏ qua được trừ ra (22.3 điều 6). Test: `test_machine_off_time_does_not_count_toward_skip_fault`.

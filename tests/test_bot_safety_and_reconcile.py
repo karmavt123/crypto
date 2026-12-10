@@ -284,7 +284,10 @@ def test_skip_timer_non_latched_then_faults_after_24h_and_clears_on_success(tmp_
     assert load_state(cfg.state_path)["kill_switch"]["fault"] is None
 
     # 5) Stale forward candles after > 24h continuous skipping -> LATCHED FAULT!
-    clock.advance(hours=19)  # total elapsed since first_skip = 2+2+2+19 = 25h > 24h
+    for _ in range(18):  # machine stays on: hourly skipped rounds, 2+2+2+18 = 24h is not yet > 24h
+        clock.advance(hours=1)
+        assert run_round(cfg, ex, notifier=ListNotifier(), now_fn=clock)["faulted"] is False
+    clock.advance(hours=1)  # total elapsed since first_skip = 25h > 24h
     notif = ListNotifier()
     r_stale = run_round(cfg, ex, notifier=notif, now_fn=clock)
     assert r_stale["status"] == "skipped" and r_stale["faulted"] is True
@@ -887,3 +890,34 @@ def test_second_run_in_same_bar_does_not_step_kill_switch_again(tmp_path: Path) 
     steps = [e for e in _read_journal(cfg.journal_path) if e["event"] == "kill_switch_step"]
     assert len(steps) == 1
     assert load_state(cfg.state_path)["kill_switch"] == ks_after_first
+
+
+def test_machine_off_time_does_not_count_toward_skip_fault(tmp_path: Path) -> None:
+    symbols = ["BTCUSDT"]
+    cfg = _make_cfg(tmp_path, symbols)
+    clock = FakeClock(datetime(2026, 12, 10, 1, 20, tzinfo=timezone.utc))
+    bar0 = datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc)
+    px = _write_candles(cfg.forward_dir, symbols, bar0, {"BTCUSDT": 0})
+    ex = FakeExchange(prices=px, balances={"USDT": Decimal("2000")}, clock_fn=clock)
+    ex.set_all_klines_for_bar(bar0, px)
+    cmd_init(cfg, ex, now_fn=clock)
+    ex.server_time_offset_ms = 10_000  # every round skips
+
+    def skip() -> dict:
+        return run_round(cfg, ex, notifier=ListNotifier(), now_fn=clock)
+
+    skip()
+    clock.advance(hours=2)
+    assert skip()["skip_hours"] == pytest.approx(2.0)
+
+    # Off for 30h, and the first round back also skips: no fault, the 2h counted so far are kept.
+    clock.advance(hours=30)
+    r = skip()
+    assert r["faulted"] is False and r["skip_hours"] == pytest.approx(2.0)
+
+    # Still on and skipping every hour: the 24h limit still latches.
+    for _ in range(22):
+        clock.advance(hours=1)
+        assert skip()["faulted"] is False
+    clock.advance(hours=1)
+    assert skip()["faulted"] is True

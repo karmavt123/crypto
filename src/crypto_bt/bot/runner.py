@@ -191,6 +191,12 @@ def _record_skip(
     now_iso = now.isoformat()
     if state.get("first_skip_utc") is None:
         state["first_skip_utc"] = now_iso
+    else:
+        # A long gap between skips means the machine was off: that time is not "continuous skipping".
+        gap = now - _parse_utc(state.get("last_skip_utc") or state["first_skip_utc"])
+        if gap > timedelta(hours=cfg.safety.downtime_alert_hours):
+            state["first_skip_utc"] = (_parse_utc(state["first_skip_utc"]) + gap).isoformat()
+    state["last_skip_utc"] = now_iso
     first_skip = _parse_utc(state["first_skip_utc"])
     skip_hours = (now - first_skip).total_seconds() / 3600.0
     journal.write(
