@@ -13,7 +13,11 @@ Tiers implemented here:
   - tier 4  ``fault``: reported by the caller (stale data, API errors, position mismatch).
             Forbids new positions. LATCHED. Optionally requires a full exit.
 
-Latched states never clear on their own: only ``rearm`` (a manual action) clears them.
+Latched states never clear on their own. Two manual actions exist (SPEC 22.3 item 7):
+  - ``clear_fault``: clears only the tier-4 fault (laptop off for long, network down). Keeps the equity
+    peak and every other latch. Use it when the cause was technical, not a loss.
+  - ``rearm``: clears every latch and restarts the peak at the given equity. Use it only after the owner has
+    reviewed why tier 1b or tier 3 fired (keeping the old peak would make tier 1b fire again at once).
 Thresholds are strict (``>`` / ``<``): a value exactly on the threshold does not trigger.
 """
 from __future__ import annotations
@@ -122,6 +126,22 @@ class KillSwitch:
             raise ValueError("fault reason must be non-empty")
         if self.fault is None:
             self.fault = reason
+
+    def clear_fault(self, equity: float) -> bool:
+        """Manual clear of a tier-4 fault only. Returns False (and changes nothing) when there is no fault.
+
+        Keeps the equity peak and the tier 1b, tier 2 and tier 3 states. The day baseline is moved to ``equity``
+        so that downtime is not measured as a one-day loss; drawdown from the peak and the absolute floor still
+        see every loss, because they do not depend on the day baseline.
+        """
+        if not (np.isfinite(equity) and equity > 0.0):
+            raise ValueError("equity must be a positive finite number")
+        if self.fault is None:
+            return False
+        self.fault = None
+        self.last_equity = float(equity)
+        self.day_start_equity = float(equity)
+        return True
 
     def rearm(self, equity: float) -> None:
         """Manual re-enable by the owner: clears every latch and restarts the peak at ``equity``."""

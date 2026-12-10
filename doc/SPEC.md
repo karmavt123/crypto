@@ -957,7 +957,7 @@ Nếu không cấu hình nào qua 21.6 thì v4 kết thúc bằng báo cáo "ch�
 
 ## 22. Thiết kế v5: bot chạy trên Binance Testnet (đề xuất 2026-12-09, **đã duyệt 2026-12-10**)
 
-> **Trạng thái (2026-12-10): T0 xong** (Khoa duyệt cả 10 câu 22.8, xem cuối mục). Chưa viết code, chưa tạo khóa, chưa chạy gì; bước kế tiếp là T1. Mã bước dùng chữ **T** (bước của v5), để không lẫn với B (v4), F (Forward), R (mục 19). Phần cầu dao đã có code và test: `src/crypto_bt/killswitch.py`, kết quả hiệu chỉnh ở `doc/r5_report.md`.
+> **Trạng thái (2026-12-10): T0 xong** (Khoa duyệt cả 10 câu 22.8, xem cuối mục). Chưa viết code, chưa tạo khóa, chưa chạy gì; bước kế tiếp là T1. Mã bước dùng chữ **T** (bước của v5), để không lẫn với B (v4), F (Forward), R (mục 19). Phần cầu dao đã có code và test: `src/crypto_bt/killswitch.py`, kết quả hiệu chỉnh ở `doc/r5_report.md`. **Sửa sau review (2026-12-10, xem `doc/v5_log.md`):** giới hạn cứng chỉ áp cho lệnh mua (22.3 điều 4), `dry-run` có sổ giả (điều 1), `clear-fault` tách khỏi `rearm` (điều 7), thêm điều 13 đến 15 và bước T1b (22.7).
 
 ### 22.1 Mục tiêu và ranh giới
 
@@ -973,8 +973,8 @@ Nếu không cấu hình nào qua 21.6 thì v4 kết thúc bằng báo cáo "ch�
 |---|---|---|
 | Nguồn tín hiệu | Tính trọng số mục tiêu của từng đồng từ nến giờ **đã đóng**, bằng đúng hàm đang chạy ở Forward (import, không sao chép) | Test: trọng số của bot bằng hệt tín hiệu Forward trên cùng dữ liệu |
 | Bộ thi hành | Đổi trọng số mục tiêu thành lệnh: lượng cần mua hoặc bán so với số đang giữ, làm tròn theo bộ lọc của sàn (`LOT_SIZE`, `MIN_NOTIONAL`, bước giá); lệnh `MARKET` ở v5 | Lệnh dưới mức tối thiểu bị bỏ và ghi lại. Phí trả bằng đồng vừa mua làm số dư thấp hơn số đã đặt, nên khi bán phải dùng số dư thực tế rồi mới làm tròn (có "bụi" nhỏ còn lại) |
-| Đối soát | Mỗi vòng, đọc số dư và lệnh mở từ sàn và so với trạng thái nội bộ | Lệch quá dung sai thì dừng (tầng 4) |
-| Cầu dao | Dùng `crypto_bt.killswitch`, ngưỡng từ cấu hình (`doc/r5_report.md`) | Độc lập với chiến lược; đo trên vốn **của cả danh mục** (tổng các sổ ngân sách, theo giá của sàn đang đặt lệnh), đúng như mô phỏng R5; trạng thái chốt được lưu bền |
+| Đối soát | Mỗi vòng, đọc số dư và lệnh mở từ sàn và so với trạng thái nội bộ, **trừ số dư khởi điểm** của từng tài sản (22.3 điều 13) | Lệch quá dung sai thì dừng (tầng 4) |
+| Cầu dao | Dùng `crypto_bt.killswitch`, ngưỡng từ cấu hình (`doc/r5_report.md`) | Độc lập với chiến lược; đo trên vốn **của cả danh mục** (tổng các sổ ngân sách, theo giá của sàn đang đặt lệnh), đúng như mô phỏng R5; mỗi vòng bot đưa vào cầu dao mốc là **giờ mở của nến vừa đóng** và vốn tính theo **giá đóng của chính nến đó**, lấy từ chính sàn đặt lệnh (không dùng giá lúc chạy), để khớp với bản replay R5; trạng thái chốt được lưu bền |
 | Kho trạng thái | Vị thế, nến cuối đã xử lý, lệnh đang chờ, trạng thái cầu dao (`to_dict`) | Ghi nguyên tử (ghi file tạm rồi đổi tên); khởi động lại luôn đọc từ đây |
 | Nhật ký | JSON Lines, chỉ ghi thêm: mọi quyết định, lệnh, phản hồi của sàn, lỗi | Không bao giờ chứa khóa |
 | Thông báo | Báo Khoa khi: cảnh báo, dừng, lỗi, cầu dao bắn, bot khởi động lại | Kênh do Khoa chọn (22.8) |
@@ -983,18 +983,21 @@ Chu kỳ: mỗi giờ, vài phút sau khi nến đóng (giống Forward). Bot đ
 
 ### 22.3 Quy tắc an toàn bắt buộc
 
-1. **Ba chế độ, mặc định không đặt lệnh:** `dry-run` (không gọi bất kỳ điểm ghi nào của sàn, chỉ ghi nhật ký lệnh sẽ đặt), `testnet`, `live`. Địa chỉ sàn gắn cứng theo chế độ trong cấu hình. `live` bị từ chối nếu thiếu cờ riêng và một file xác nhận do Khoa tạo; chế độ không được suy ra từ biến môi trường.
+1. **Ba chế độ, mặc định không đặt lệnh:** `dry-run` (không gọi bất kỳ điểm ghi nào của sàn; bot giữ một **sổ giả** và khớp lệnh `MARKET` giả ở giá hiện tại của sàn lúc chạy, cộng trượt giá 5 bp và phí 10 bp mỗi chiều đúng như cấu hình backtest, theo đúng bộ lọc `LOT_SIZE` và `MIN_NOTIONAL` của sàn. Sổ giả thay cho số dư thật, nên cầu dao, giới hạn cứng và kiểm tra nhất quán nội bộ chạy y như `testnet`, và một tín hiệu chỉ sinh đúng một lệnh giả thay vì lặp lại mỗi giờ; đối soát với sàn được bỏ qua vì không có số dư thật; mọi lệnh giả được ghi nhật ký), `testnet`, `live`. Địa chỉ sàn gắn cứng theo chế độ trong cấu hình. `live` bị từ chối nếu thiếu cờ riêng và một file xác nhận do Khoa tạo; chế độ không được suy ra từ biến môi trường.
 2. **Khóa API** đọc từ biến môi trường hoặc file nằm ngoài repo, không commit, không in ra nhật ký. Khóa Testnet và khóa thật là hai khóa khác nhau.
-3. **Không lệnh trùng:** mã lệnh (`newClientOrderId`) do bot tự sinh từ (chiến lược, đồng, giờ mở nến, chiều) và ghi vào kho trạng thái **trước** khi gửi. Mã này **không tự chặn lệnh trùng**: theo tài liệu Binance, mã chỉ phải khác các lệnh **đang mở**, và một mã mà lệnh trước đã khớp xong vẫn được nhận lại; lệnh `MARKET` khớp gần như ngay, nên gửi lại cùng mã có thể tạo lệnh thứ hai. Vì vậy, trước mọi lần gửi lại (hết thời gian chờ, lỗi mạng, hoặc khởi động lại khi kho trạng thái còn lệnh đang chờ) bot **truy vấn trạng thái theo mã lệnh** và chỉ gửi lại khi sàn trả lời là không có lệnh đó; không bao giờ gửi lại mù.
-4. **Giới hạn cứng độc lập chiến lược:** giá trị tối đa mỗi lệnh và mỗi ngày trong cấu hình; vượt thì từ chối và báo lỗi (tầng 4).
+3. **Không lệnh trùng:** mã lệnh (`newClientOrderId`) do bot tự sinh từ (chiến lược, đồng, giờ mở nến, chiều) và ghi vào kho trạng thái **trước** khi gửi. Mã này **không tự chặn lệnh trùng**: theo tài liệu Binance, mã chỉ phải khác các lệnh **đang mở**, và một mã mà lệnh trước đã khớp xong vẫn được nhận lại; lệnh `MARKET` khớp gần như ngay, nên gửi lại cùng mã có thể tạo lệnh thứ hai. Vì vậy, trước mọi lần gửi lại (hết thời gian chờ, lỗi mạng, hoặc khởi động lại khi kho trạng thái còn lệnh đang chờ) bot **truy vấn trạng thái theo mã lệnh** và chỉ gửi lại khi sàn trả lời là không có lệnh đó; không bao giờ gửi lại mù. Truy vấn dùng `GET /api/v3/order` với `origClientOrderId`; Gemini đối chiếu tài liệu Binance trước khi viết (T1). **Thứ tự:** trước khi xét gửi lại, bot đối soát số dư với sàn (điều 9 và 13); lệch thì dừng và **không** gửi lại. Điều này cần khi Testnet bị đặt lại (điều 10): mọi lệnh cũ biến mất, nên hỏi theo mã sẽ nhận "không có lệnh này", và nếu không đối soát trước thì bot gửi lại một lệnh đã hết ý nghĩa.
+4. **Giới hạn cứng độc lập chiến lược, chỉ áp cho lệnh mua.** Lệnh bán đã bị chặn bởi số đang giữ (điều 5), và lệnh bán hết của tầng 3 **không bao giờ** bị giới hạn nào chặn. Mỗi lệnh mua tối đa **1.05 lần sổ hiện tại** của đồng đó (sổ lớn lên khi có lãi, nên không cố định ở ngân sách ban đầu); tổng giá trị mua trong một ngày UTC tối đa **2 lần tổng vốn hiện tại** (hệ số nằm trong cấu hình; chiến lược chạy theo nến giờ nên một đồng có thể vào, ra rồi vào lại trong ngày, và 1 lần tổng vốn sẽ chốt bot vào một ngày hợp lệ). Mua vượt thì từ chối và báo lỗi chốt (tầng 4). Mục đích là bắt lỗi tính cỡ lệnh, không phải giới hạn chiến lược.
 5. **Chỉ spot, long hoặc ngoài thị trường:** chỉ bán khi đang giữ, chỉ mua khi đủ USDT trong ngân sách của đồng đó; không vay, không đòn bẩy.
 6. **Dữ liệu và đồng hồ:** nến cuối quá cũ, nến thiếu hoặc không liên tục, giá lệch quá ngưỡng so với giá sàn, hoặc đồng hồ máy lệch quá ngưỡng so với giờ máy chủ sàn thì **bỏ qua vòng này**: không giao dịch, ghi nhật ký. Đây là trạng thái tạm, **không chốt**: vòng sau dữ liệu ổn thì chạy lại bình thường, vì laptop ngủ hay mất mạng ngắn là chuyện thường. Bỏ qua liên tục quá ngưỡng (đề xuất 24 giờ) thì thành lỗi chốt (điều 7). Nguồn giá: tín hiệu luôn tính từ nến của sàn thật, như Forward; vốn cho cầu dao, làm tròn lệnh và phép so lệch giá dùng giá của chính sàn đang đặt lệnh. Ở `testnet`, độ lệch giữa giá Testnet và giá thật chỉ được ghi lại, không chặn giao dịch, vì Testnet là sàn giả lập riêng và tài liệu của nó không cam kết giá giống thị trường thật.
-7. **Cầu dao chốt bền vững:** sau tầng 1b hoặc tầng 3 hoặc **lỗi chốt** tầng 4, khởi động lại **không** mở khóa. Lỗi chốt gồm: đối soát lệch, khóa API bị từ chối, lệnh vượt giới hạn cứng, trạng thái lệnh vẫn không xác định sau khi truy vấn, bỏ qua vòng liên tục quá ngưỡng ở điều 6. Chỉ lệnh `rearm` do Khoa gõ bằng tay mới mở, và việc này được ghi vào nhật ký. Tầng 3 bán hết bằng lệnh `MARKET`.
+7. **Cầu dao chốt bền vững:** sau tầng 1b hoặc tầng 3 hoặc **lỗi chốt** tầng 4, khởi động lại **không** mở khóa. Lỗi chốt gồm: đối soát lệch, khóa API bị từ chối, lệnh mua vượt giới hạn cứng (điều 4), trạng thái lệnh vẫn không xác định sau khi truy vấn, bỏ qua vòng liên tục quá ngưỡng ở điều 6, phí trả bằng tài sản lạ (điều 14). Chỉ có hai lệnh bằng tay mở được, cả hai do Khoa gõ và được ghi vào nhật ký: `clear-fault` chỉ xóa lỗi tầng 4 và **giữ** đỉnh vốn cùng mọi chốt khác (dùng khi nguyên nhân là kỹ thuật như laptop tắt lâu hay mất mạng; đây là lệnh dùng thường xuyên); `rearm` đặt lại toàn bộ, gồm cả đỉnh vốn (chỉ dùng sau khi đã xem vì sao tầng 1b hoặc 3 bắn, hoặc sau `reset-books`; giữ đỉnh cũ thì tầng 1b bắn lại ngay vòng sau). Tầng 3 bán hết bằng lệnh `MARKET`; lệnh bán lỗi thì thử lại **mỗi vòng** và báo Khoa mỗi lần cho đến khi bán xong.
 8. **Quy tắc tầng 2** theo quyết định R5 (22.8, câu 5): chặn mở vị thế mới và báo, không bán.
 9. **Khởi động lại luôn an toàn:** đọc trạng thái, đối soát với sàn **trước** khi làm gì khác; lệch thì dừng chờ Khoa.
-10. **Testnet bị đặt lại:** theo tài liệu Testnet, sàn được đặt lại về trạng thái trống khoảng **mỗi tháng một lần, không báo trước** (xóa mọi lệnh, cấp lại số dư). Khi đó đối soát lệch và bot dừng như mọi lệch khác. Khoa xác nhận đó là lần đặt lại, gõ lệnh `reset-books` (khởi tạo lại các sổ ngân sách từ số dư mới, ghi vào nhật ký) rồi `rearm`. Lệnh `reset-books` bị từ chối ở chế độ `live`.
+10. **Testnet bị đặt lại:** theo tài liệu Testnet, sàn được đặt lại về trạng thái trống khoảng **mỗi tháng một lần, không báo trước** (xóa mọi lệnh, cấp lại số dư). Khi đó đối soát lệch và bot dừng như mọi lệch khác. Khoa xác nhận đó là lần đặt lại, gõ lệnh `reset-books` (khởi tạo lại các sổ ngân sách và số dư khởi điểm theo điều 13, ghi vào nhật ký) rồi `rearm`. Lệnh `reset-books` bị từ chối ở chế độ `live`.
 11. **Giới hạn tốc độ và cấm IP:** gặp mã 429 hoặc 418 thì dừng đặt lệnh và lùi dần.
 12. Không có AI hay LLM trong vòng ra quyết định (như `PROJECT.md`).
+13. **Số dư khởi điểm.** Tài khoản có thể giữ sẵn tài sản khác: tài liệu Testnet nói mỗi lần đặt lại người dùng nhận số dư mới của mọi tài sản, và tài khoản thật cũng có thể giữ sẵn. Khi khởi tạo sổ (lần đầu và lệnh `reset-books`), bot ghi **số dư khởi điểm** của từng tài sản. Mỗi sổ ngân sách bắt đầu từ ngân sách trong cấu hình (mặc định 1000 USDT mỗi đồng), **không** lấy toàn bộ số dư tài khoản. Đối soát so (số dư hiện tại trừ số dư khởi điểm) với sổ nội bộ. Khởi tạo thất bại nếu USDT khả dụng chưa đủ tổng ngân sách.
+14. **Phí.** Mỗi lần khớp, bot ghi số phí thực tế và `commissionAsset` từ phản hồi của sàn, và ghi sổ bằng số thực tế, không tính lại. Nếu tài sản trả phí **không phải** đồng cơ sở hay đồng định giá của cặp vừa giao dịch (ví dụ phí trả bằng BNB khi giao dịch BTCUSDT) thì là **lỗi chốt**: nếu không, phí âm thầm trừ vào số BNB đang giữ (BNB là một trong 5 đồng) và sổ BNB lệch dần. Cách này bắt được mọi trường hợp, kể cả khi tính năng trả phí bằng BNB bị bật lại. Ngoài ra Khoa **tắt** tính năng trả phí bằng BNB ở tài khoản trước khi chạy Testnet (T3) và trước v6.
+15. **Tầng 5** (biến động cực đoan) là tùy chọn trong `PROJECT.md` 5.2 và chưa có ngưỡng nên **không nằm trong v5**. **Giá Testnet** có thể nhảy khác thị trường thật; vì vốn cầu dao tính theo giá của sàn đặt lệnh (điều 6), sàn 60% ở Testnet có thể bắn oan. Khi đó Khoa xem nhật ký rồi `rearm`, và ghi vào báo cáo tháng.
 
 ### 22.4 Đo trong Testnet (để biết, không để chọn chiến lược)
 
@@ -1010,7 +1013,12 @@ Tách lớp sàn thành một giao diện; viết `FakeExchange` mô phỏng đ�
 - Số dư hoặc vị thế lệch với sổ nội bộ dẫn đến dừng.
 - Dữ liệu cũ hoặc thiếu nến dẫn đến bỏ qua vòng, **không chốt**; bỏ qua liên tục quá ngưỡng thì thành lỗi chốt.
 - Giả lập Testnet bị đặt lại (số dư đổi, lệnh biến mất) dẫn đến dừng; `reset-books` rồi `rearm` thì chạy tiếp; `reset-books` bị từ chối ở `live`.
-- Cầu dao: tầng 3 bán hết và vẫn dừng sau khi khởi động lại; lỗi tầng 4 chốt; không có `rearm` thì không mở lại.
+- Testnet bị đặt lại khi kho trạng thái đang có lệnh chờ: bot đối soát số dư trước, dừng, và **không** gửi lại lệnh.
+- Giới hạn cứng: bán vị thế đã lãi (giá trị lớn hơn ngân sách ban đầu) không bị chặn; mua vượt 1.05 lần sổ hiện tại bị từ chối và thành lỗi chốt; tổng mua trong ngày vượt hệ số thì từ chối; tầng 3 bán hết không bị giới hạn nào chặn, và bán lỗi thì thử lại ở vòng sau.
+- Phí trả bằng tài sản không phải đồng cơ sở hay đồng định giá của cặp dẫn đến lỗi chốt; phí trả bằng đồng vừa nhận thì chạy bình thường và sổ ghi số phí thực tế.
+- `dry-run` giữ sổ giả: một tín hiệu mua chỉ sinh một lệnh giả, giờ sau không lặp lại; sổ giả khớp đúng phí và trượt giá trong cấu hình.
+- Số dư khởi điểm: tài khoản giữ sẵn tài sản khác (ví dụ 1 BTC có sẵn) không làm lệch đối soát; thiếu USDT khả dụng thì khởi tạo thất bại.
+- Cầu dao: tầng 3 bán hết và vẫn dừng sau khi khởi động lại; lỗi tầng 4 chốt; chỉ `clear-fault` (xóa lỗi, giữ đỉnh vốn và các chốt khác) hoặc `rearm` (đặt lại tất cả) mới mở lại.
 - `dry-run` không gọi điểm ghi nào của sàn (giả lập ném lỗi nếu bị gọi); `live` bị từ chối khi thiếu cờ và file xác nhận.
 - Trọng số mục tiêu của bot bằng hệt tín hiệu Forward trên cùng dữ liệu (phát lại).
 - Khóa API không xuất hiện trong nhật ký (quét văn bản).
@@ -1035,8 +1043,9 @@ Qua T-A và T-B chỉ nói rằng ống nước đáng tin, **không** nói chi�
 |---|---|---|
 | T0 | Khoa duyệt mục này và các câu 22.8 | Khoa (xong 2026-12-10) |
 | T1 | Code (giao diện sàn, `FakeExchange`, bộ thi hành, đối soát, kho trạng thái, nhật ký, nối `killswitch`) ở file mới, cấu hình mẫu, test 22.5 | Gemini viết, Claude xem lại |
+| T1b | Hiệu chỉnh lại ngưỡng tầng 2 trên cùng cách đo với bot (lỗ chạy theo từng giờ so với vốn đầu ngày UTC, vốn theo giá đóng của nến), bằng `scripts/r5_killswitch_sim.py` mở rộng; ghi vào `doc/r5_report.md`; **xong trước T3**. Tầng 2 chỉ chặn mở mới nên rủi ro thấp | Claude tính, Khoa chốt số |
 | T2 | Chạy `dry-run` trên máy của Khoa, đối chiếu trọng số với Forward | Khoa chạy |
-| T3 | Khoa tạo khóa Testnet, đặt ngoài repo, bật chế độ `testnet` | Khoa |
+| T3 | Khoa tạo khóa Testnet, đặt ngoài repo, tắt trả phí bằng BNB ở tài khoản (điều 14), bật chế độ `testnet` | Khoa |
 | T4 | Diễn tập 22.5 và chạy liên tục; báo cáo hằng tháng `doc/testnet_report_YYYY-MM.md` (các số ở 22.4) | Khoa chạy, Claude xem lại |
 | T5 | Xét cổng T-B và T-C | Khoa quyết |
 
@@ -1050,9 +1059,9 @@ Qua T-A và T-B chỉ nói rằng ống nước đáng tin, **không** nói chi�
 | 4 | Chạy ở đâu | Laptop như Forward cho `dry-run` và Testnet (laptop ngủ thì lỡ vòng, bot coi là dữ liệu cũ và bỏ qua vòng, không chốt); cân nhắc máy luôn bật có IP cố định trước v6 |
 | 5 | Tầng 2 (lỗ ngày) | Chặn mở vị thế mới và báo, **không bán** (R5: bán hết làm xấu đi); hiệu chỉnh lại ngưỡng trên cùng cách đo với bot |
 | 6 | Mức sàn tầng 3 | Chốt khi tới v6, theo số tiền chấp nhận mất; `doc/r5_report.md` mục 4.2. Trong `dry-run` và Testnet dùng sàn 60% vốn |
-| 7 | Giới hạn cứng giá trị mỗi lệnh và mỗi ngày | Mỗi lệnh tối đa bằng ngân sách của một đồng; mỗi ngày tối đa bằng tổng vốn |
+| 7 | Giới hạn cứng giá trị mỗi lệnh và mỗi ngày | **Sửa 2026-12-10, chỉ áp cho lệnh mua:** mỗi lệnh tối đa 1.05 lần sổ hiện tại của đồng đó; tổng mua mỗi ngày tối đa 2 lần tổng vốn hiện tại (bản duyệt đầu là 1 lần; đổi thành 2 vì chiến lược chạy theo giờ có thể vào lại trong ngày; **Khoa chốt 2, 2026-12-10**); lệnh bán và bán hết của tầng 3 không bị giới hạn. Bản duyệt đầu ("bằng ngân sách một đồng", "bằng tổng vốn") sẽ chặn lệnh bán sau một vòng lãi |
 | 8 | Loại lệnh ở v5 | `MARKET` (đơn giản); lệnh giới hạn để dành cho v6 nếu đo thấy trượt giá đáng kể |
-| 9 | Các số ở cổng 22.6 (14 ngày, 60 ngày, 60 giây) và ngưỡng bỏ qua vòng liên tục ở 22.3 điều 6 (24 giờ) | Giữ như đề xuất, sửa được trước T0 |
+| 9 | Các số ở cổng 22.6 (14 ngày, 60 ngày, 60 giây) và ngưỡng bỏ qua vòng liên tục ở 22.3 điều 6 (24 giờ) | Giữ như đề xuất |
 | 10 | Code do Gemini viết, Claude xem lại | Có |
 
-**Đã duyệt (2026-12-10):** Khoa chọn mặc định ở các câu 1, 2, 4, 5, 6, 8, 9, 10; câu 3 chọn Telegram; câu 6 thêm: dùng sàn 60% trong `dry-run` và Testnet; câu 7 chốt mỗi lệnh tối đa bằng ngân sách một đồng, mỗi ngày tối đa bằng tổng vốn.
+**Đã duyệt (2026-12-10):** Khoa chọn mặc định ở các câu 1, 2, 4, 5, 6, 8, 9, 10; câu 3 chọn Telegram; câu 6 thêm: dùng sàn 60% trong `dry-run` và Testnet; câu 7 chốt mỗi lệnh tối đa bằng ngân sách một đồng, mỗi ngày tối đa bằng tổng vốn. **Sửa sau review (2026-12-10):** câu 7 như dòng trên; thêm điều 13 đến 15 ở 22.3 và bước T1b; Khoa đồng ý các thay đổi và chốt hệ số 2 của giới hạn ngày (xem `doc/v5_log.md`).

@@ -234,3 +234,48 @@ def test_replay_day_halt_flatten_exits_and_reenters_next_day() -> None:
     assert any(k == "day_halt" for _, k in res["events"])
     assert np.all(gated[60:72] == 0.0)  # flat until the end of that UTC day (bar 71)
     assert np.all(gated[72:] == 1.0)  # strategy still long: back in from the next day
+
+
+def test_clear_fault_clears_only_the_fault_and_keeps_peak_and_latches() -> None:
+    ks = KillSwitch(CFG, 1000.0)
+    ks.step(pd.Timestamp("2024-01-01T00:00Z"), 1000.0)
+    ks.step(pd.Timestamp("2024-01-01T01:00Z"), 1100.0)  # peak 1100
+    assert ks.clear_fault(1100.0) is False  # nothing to clear, nothing changes
+    ks.report_fault("stale price data")
+    st = ks.step(pd.Timestamp("2024-01-01T02:00Z"), 980.0)  # 10.9% below the peak: warn, no stop_new
+    assert st.fault and st.warn and not st.stop_new
+    assert ks.clear_fault(980.0) is True
+    assert ks.fault is None and ks.peak == 1100.0 and ks.warn  # peak and warn state kept
+    st2 = ks.step(pd.Timestamp("2024-01-01T03:00Z"), 980.0)
+    assert st2.allow_new_positions and st2.warn and not st2.events
+    with pytest.raises(ValueError):
+        ks.clear_fault(0.0)
+
+
+def test_clear_fault_does_not_lift_tier_1b_or_tier_3_latches() -> None:
+    ks = KillSwitch(CFG, 1000.0)
+    ks.step(pd.Timestamp("2024-01-01T00:00Z"), 1000.0)
+    st = ks.step(pd.Timestamp("2024-01-01T01:00Z"), 690.0)  # 31% below the peak and below the 700 floor
+    assert st.stop_new and st.hard_stop
+    ks.report_fault("api key rejected")
+    assert ks.clear_fault(690.0) is True
+    st2 = ks.step(pd.Timestamp("2024-01-01T02:00Z"), 690.0)
+    assert st2.stop_new and st2.hard_stop and not st2.allow_new_positions and ks.must_flatten()
+    # rearm is the only way out, and it restarts the peak
+    ks.rearm(690.0)
+    st3 = ks.step(pd.Timestamp("2024-01-01T03:00Z"), 690.0)
+    assert st3.stop_new is False and st3.hard_stop is True  # still below the absolute floor of 700
+    ks.rearm(800.0)
+    st4 = ks.step(pd.Timestamp("2024-01-01T04:00Z"), 800.0)
+    assert st4.allow_new_positions and ks.peak == 800.0
+
+
+def test_clear_fault_rebases_the_day_so_downtime_is_not_a_one_day_loss() -> None:
+    ks = KillSwitch(CFG, 1000.0)
+    ks.step(pd.Timestamp("2024-01-01T00:00Z"), 1000.0)
+    ks.report_fault("stale for more than 24 hours")
+    # three days later the market fell 8% (below the 10% warn line, above the 5% daily limit)
+    ks.clear_fault(920.0)
+    st = ks.step(pd.Timestamp("2024-01-04T00:00Z"), 920.0)
+    assert not st.day_halt and st.daily_loss == pytest.approx(0.0)
+    assert st.drawdown == pytest.approx(0.08)  # the loss is still visible to the drawdown tiers
