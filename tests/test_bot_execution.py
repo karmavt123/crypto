@@ -554,3 +554,115 @@ def test_drill_uses_separate_bucket_reconciles_and_refused_in_live(tmp_path: Pat
     live_cfg = _make_cfg(tmp_path / "live", symbols, mode="live")
     with pytest.raises(PermissionError, match="forbidden in live"):
         cmd_drill(live_cfg, ex, side="buy", symbol="BTCUSDT", usdt_amount=Decimal("20"), now_fn=clock)
+
+
+def _drill_world(tmp_path: Path, *, usdt: str, target: int):
+    symbols = ["BTCUSDT"]
+    cfg = _make_cfg(tmp_path, symbols, mode="testnet")
+    clock = FakeClock(datetime(2026, 12, 10, 1, 20, tzinfo=timezone.utc))
+    ex = FakeExchange(balances={"USDT": Decimal(usdt)}, clock_fn=clock)
+
+    def set_target(tgt: int) -> None:
+        bar = clock.current.replace(minute=0) - timedelta(hours=1)
+        px = _write_candles_for_targets(cfg.forward_dir, symbols, bar, {"BTCUSDT": tgt})
+        ex.set_all_klines_for_bar(bar, px)
+
+    set_target(target)
+    cmd_init(cfg, ex, now_fn=clock)
+    return cfg, clock, ex, set_target
+
+
+@pytest.mark.parametrize("fault", ["reject", "partial_fill"])
+def test_failed_strategy_orders_alert_every_round(tmp_path: Path, fault: str) -> None:
+    cfg, clock, ex, set_target = _drill_world(tmp_path, usdt="1000", target=1)
+    notif = ListNotifier()
+
+    # ratio=0 means the order expires without any fill.
+    ex.queue_order_fault(fault, ratio=Decimal("0"))
+    run_round(cfg, ex, notifier=notif, now_fn=clock)
+    assert [m for _, m in notif.messages if "BUY failed for BTCUSDT" in m]
+
+    notif.messages.clear()
+    run_round(cfg, ex, notifier=notif, now_fn=clock)
+    assert notif.messages == []  # a filled order raises no alert
+
+    for _ in range(2):
+        clock.advance(hours=1)
+        set_target(0)
+        ex.queue_order_fault(fault, ratio=Decimal("0"))
+        run_round(cfg, ex, notifier=notif, now_fn=clock)
+    sells = [lvl for lvl, m in notif.messages if "SELL failed for BTCUSDT" in m]
+    assert sells == ["ERROR", "ERROR"]
+
+
+def test_drill_refused_while_kill_switch_blocks(tmp_path: Path) -> None:
+    cfg, clock, ex, _ = _drill_world(tmp_path, usdt="2000", target=0)
+
+    def drill(side: str) -> dict:
+        return cmd_drill(cfg, ex, side=side, symbol="BTCUSDT", usdt_amount=Decimal("50"), now_fn=clock)
+
+    drill("buy")
+    sent = len(ex.order_history)
+    for latch, sides in (
+        ({"fault": "x"}, ("buy", "sell")),
+        ({"hard_stop": True}, ("buy", "sell")),
+        ({"day_halt": True}, ("buy",)),
+        ({"stop_new": True}, ("buy",)),
+    ):
+        st = load_state(cfg.state_path)
+        saved = dict(st["kill_switch"])
+        st["kill_switch"].update(latch)
+        save_state(cfg.state_path, st)
+        for side in sides:
+            with pytest.raises(RuntimeError, match="kill switch"):
+                drill(side)
+        st["kill_switch"] = saved
+        save_state(cfg.state_path, st)
+    assert len(ex.order_history) == sent
+    assert drill("sell")["status"] == "filled"
+
+
+def test_drill_cannot_touch_strategy_coin_or_cash(tmp_path: Path) -> None:
+    # Wallet holds exactly the strategy budget, so a drill has no spare cash of its own.
+    cfg, clock, ex, set_target = _drill_world(tmp_path, usdt="1000", target=0)
+    with pytest.raises(ValueError, match="spare USDT"):
+        cmd_drill(cfg, ex, side="buy", symbol="BTCUSDT", usdt_amount=Decimal("20"), now_fn=clock)
+
+    clock.advance(hours=1)
+    set_target(1)
+    run_round(cfg, ex, notifier=ListNotifier(), now_fn=clock)
+    assert Decimal(load_state(cfg.state_path)["ledger"]["books"]["BTCUSDT"]["qty"]) > 0
+    with pytest.raises(ValueError, match="no drill-bought"):
+        cmd_drill(cfg, ex, side="sell", symbol="BTCUSDT", usdt_amount=Decimal("20"), now_fn=clock)
+    assert len(ex.order_history) == 1  # only the strategy's own buy
+
+
+def test_dry_run_drill_uses_extra_paper_cash_not_strategy_cash(tmp_path: Path) -> None:
+    symbols = ["BTCUSDT"]
+    cfg = _make_cfg(tmp_path, symbols, mode="dry-run")
+    clock = FakeClock(datetime(2026, 12, 10, 1, 20, tzinfo=timezone.utc))
+    public = FakeExchange(clock_fn=clock, read_only=True)
+
+    def set_target(tgt: int) -> None:
+        bar = clock.current.replace(minute=0) - timedelta(hours=1)
+        px = _write_candles_for_targets(cfg.forward_dir, symbols, bar, {"BTCUSDT": tgt})
+        public.set_all_klines_for_bar(bar, px)
+
+    set_target(0)
+    ex = DryRunExchange(public, slippage=Decimal("0.0005"), fee_rate=Decimal("0.001"))
+    cmd_init(cfg, ex, now_fn=clock)
+    for side in ("buy", "sell"):
+        assert (
+            cmd_drill(cfg, ex, side=side, symbol="BTCUSDT", usdt_amount=Decimal("20"), now_fn=clock)["status"]
+            == "filled"
+        )
+
+    # The strategy can still spend its full 1000 USDT, and the books still reconcile.
+    clock.advance(hours=1)
+    set_target(1)
+    res = run_round(cfg, ex, notifier=ListNotifier(), now_fn=clock)
+    assert res["status"] == "ok" and res["fault"] is None
+    assert [o["outcome"] for o in res["orders_sent"]] == ["filled"]
+    clock.advance(hours=1)
+    set_target(1)
+    assert run_round(cfg, ex, notifier=ListNotifier(), now_fn=clock)["fault"] is None

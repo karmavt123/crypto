@@ -317,6 +317,12 @@ def _add_daily_buy(
     state["daily_buy_usdt"] = dec_str(cur + quote_usdt)
 
 
+# _send_order outcomes where nothing traded: the position is not where the strategy wants it.
+FAILED_ORDER_OUTCOMES = frozenset(
+    {"rejected", "no_fill", "fault", "not_found_deferred", "rate_limited", "timestamp_skip"}
+)
+
+
 def _book_terminal_order(
     *,
     order: OrderResult,
@@ -1257,7 +1263,7 @@ def run_round(
                     secrets=secrets,
                 )
                 orders_sent.append({"symbol": sym, "side": "SELL", "purpose": "flatten", "outcome": outcome})
-                if outcome in ("rejected", "fault", "not_found_deferred", "rate_limited", "timestamp_skip"):
+                if outcome in FAILED_ORDER_OUTCOMES:
                     notif.send(
                         f"Tier-3 flatten sell failed for {sym} (outcome={outcome}); will retry next round",
                         level="ERROR",
@@ -1307,6 +1313,12 @@ def run_round(
                     secrets=secrets,
                 )
                 orders_sent.append({"symbol": sym, "side": "SELL", "purpose": "strategy", "outcome": outcome})
+                if outcome in FAILED_ORDER_OUTCOMES:
+                    notif.send(
+                        f"Strategy SELL failed for {sym} (outcome={outcome}); will retry next round "
+                        "if still wanted and no fault is latched",
+                        level="ERROR",
+                    )
                 if outcome == "rate_limited":
                     rate_limited_this_round = True
                 elif outcome == "timestamp_skip":
@@ -1383,6 +1395,12 @@ def run_round(
                     secrets=secrets,
                 )
                 orders_sent.append({"symbol": sym, "side": "BUY", "purpose": "strategy", "outcome": outcome})
+                if outcome in ("rejected", "no_fill"):
+                    notif.send(
+                        f"Strategy BUY failed for {sym} (outcome={outcome}); will retry next round "
+                        "if still wanted and no fault is latched",
+                        level="WARN",
+                    )
                 if outcome == "rate_limited":
                     rate_limited_this_round = True
                 elif outcome == "timestamp_skip":
@@ -1720,6 +1738,8 @@ def cmd_drill(
         if isinstance(exchange, DryRunExchange):
             exchange.load_paper_state(state.get("paper_account"))
         ks = _load_killswitch(state, cfg, journal, now_iso)
+        if ks.fault is not None or ks.hard_stop or (side_u == "BUY" and (ks.stop_new or ks.day_halt)):
+            raise RuntimeError("Cannot run drill: kill switch is blocking orders")
 
         filters = exchange.exchange_filters(sym_u)
         ticker = exchange.ticker_price(sym_u)
@@ -1729,10 +1749,24 @@ def cmd_drill(
             base = filters.base_asset
             target_qty = usdt_amount / ticker
             drill_held = ledger.drill.get(base, Decimal("0"))
-            sell_qty = min(target_qty, drill_held) if drill_held > 0 else target_qty
-            sizing = size_sell(sell_qty, ticker, filters)
+            if drill_held <= 0:
+                raise ValueError(f"no drill-bought {base} to sell")
+            sizing = size_sell(min(target_qty, drill_held), ticker, filters)
         if sizing is None:
             raise ValueError(f"Drill order for {sym_u} is below exchange minimum filters")
+
+        if side_u == "BUY":
+            # Strategy cash is off limits: a drill may only spend USDT beyond the books.
+            usdt_bal = exchange.balances().get("USDT")
+            reserved = sum((b.usdt for b in ledger.books.values()), Decimal("0"))
+            spare = (usdt_bal.free if usdt_bal is not None else Decimal("0")) - reserved
+            if spare < usdt_amount:
+                if not isinstance(exchange, DryRunExchange):
+                    raise ValueError(f"Not enough spare USDT for drill: {dec_str(spare)} < {usdt_amount}")
+                # The paper wallet starts with exactly the strategy budget, so add paper cash for the drill.
+                top_up = usdt_amount - spare
+                exchange.paper_balances["USDT"] += top_up
+                ledger.baselines["USDT"] += top_up
 
         outcome, ord_res = _send_order(
             cfg=cfg,

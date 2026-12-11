@@ -66,3 +66,10 @@ Bản duyệt đầu ghi tổng mua mỗi ngày tối đa bằng tổng vốn hi
 
 - `dry-run` chạy trên máy Khoa từ 2026-12-10 05:47 UTC (tác vụ `crypto-bot-dryrun`, phút 20 mỗi giờ). Cúp điện khoảng 10 tiếng chiều 2026-12-10, bật lại chạy bình thường.
 - **Lỗi đã sửa:** vòng cuối trước khi máy tắt bị lỗi mạng thì thời gian máy tắt bị tính vào ngưỡng 24 giờ bỏ qua liên tục, có thể thành lỗi chốt oan. Giờ khoảng cách quá 3 giờ giữa hai lần bỏ qua được trừ ra (22.3 điều 6). Test: `test_machine_off_time_does_not_count_toward_skip_fault`.
+
+## 8. Thử tình huống xấu và sửa hai lỗ hổng (2026-12-11)
+
+- Thử trên `FakeExchange` (bot `dry-run` không bị đụng tới): từ chối lệnh, khớp một phần, hết thời gian chờ, dừng giữa chừng, lệnh treo, khóa bị thu hồi, lệch số dư, rớt sàn vốn; cộng 2.400 vòng lỗi ngẫu nhiên, sổ không lệch với ví lần nào.
+- **Lỗi đã sửa 1:** lệnh chiến lược không khớp được (bị từ chối, hết hạn không khớp gì, và tương tự) trước đây chỉ nằm trong nhật ký. Giờ báo mỗi vòng: bán mức `ERROR` (mọi kiểu thất bại), mua mức `WARN` (chỉ khi bị từ chối hoặc không khớp gì). Lệnh bán hết của tầng 3 hết hạn không khớp gì cũng báo.
+- **Lỗi đã sửa 2:** `drill` bị từ chối khi cầu dao đang chặn (lỗi chốt hoặc tầng 3: cả hai chiều; tầng 1b và tầng 2: chiều mua); chỉ bán đồng do `drill` mua; chỉ mua bằng USDT ngoài vốn chiến lược. Ở `dry-run` ví giả có đúng vốn chiến lược, nên bot thêm tiền giả riêng cho `drill`.
+- Test mới ở cuối `tests/test_bot_execution.py`.
